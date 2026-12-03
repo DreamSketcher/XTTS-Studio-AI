@@ -78,12 +78,20 @@ class _Progress:
         self.start_time = None
         self.start_bytes = 0
 
+    def rebase(self, current):
+        # Existing partial bytes are not network throughput.
+        self.start_time, self.start_bytes = self.clock(), current
+        self.last_time = None
+        self.report(current)
+
     def report(self, current, _total=None):
         if not self.callback:
             return
         now = self.clock()
-        if self.start_time is None:
+        if self.start_time is None or current < self.start_bytes:
+            # If a server ignores Range, the downloader restarts at zero.
             self.start_time, self.start_bytes = now, current
+            self.last_time = None
         if self.last_time is not None and now - self.last_time < 0.25 and current != self.total:
             return
         elapsed = now - self.start_time
@@ -197,7 +205,7 @@ def install_ffmpeg(progress_cb=None, *, _lock_held=False, control=None):
                 if progress_cb:
                     progress_cb("Продолжаю почти завершённую загрузку прежнего архива FFmpeg.")
                 reporter = _Progress(progress_cb, LEGACY_SIZE)
-                reporter.report(legacy.stat().st_size)
+                reporter.rebase(legacy.stat().st_size)
                 try:
                     download_verified(
                         LEGACY_URL,
@@ -233,11 +241,17 @@ def install_ffmpeg(progress_cb=None, *, _lock_held=False, control=None):
                 progress_cb("Скачиваю компактные FFmpeg и ffprobe (около 59 МБ суммарно)...")
             reporter = _Progress(progress_cb, TOTAL_SIZE)
             completed = 0
-            reporter.report(0)
             for name, size, digest, unpacked_size in ASSETS:
                 part = _asset_part(name, digest)
                 if progress_cb:
                     progress_cb(f"Загрузка {name}.exe.gz...")
+                try:
+                    cached = part.stat().st_size
+                except OSError:
+                    cached = 0
+                if cached > size:
+                    cached = 0
+                reporter.rebase(completed + cached)
 
                 def report(current, _size, base=completed):
                     reporter.report(base + current)

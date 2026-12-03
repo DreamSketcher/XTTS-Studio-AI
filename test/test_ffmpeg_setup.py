@@ -279,3 +279,19 @@ def test_interrupted_second_asset_resumes_without_redownloading_first(fake_insta
     assert [name for name, _ in requests].count("ffmpeg") == 1
     assert requests[-1][0] == "ffprobe" and requests[-1][1].startswith("bytes=")
     assert (fake_install / "ffprobe.exe").read_bytes() == files["ffprobe"]
+
+
+def test_progress_speed_does_not_count_cached_bytes_and_restarts_on_ignored_range():
+    now, output = [0.0], []
+    progress = ffmpeg_setup._Progress(output.append, 20 * 1048576, lambda: now[0])
+    progress.rebase(10 * 1048576)
+    assert "0.00 МиБ/с" in output[-1]
+    now[0] = 1.0
+    progress.report(11 * 1048576)
+    assert "1.00 МиБ/с" in output[-1]
+    now[0] = 1.1
+    progress.report(1048576)
+    assert "0.00 МиБ/с" in output[-1]
+    now[0] = 2.1
+    progress.report(2 * 1048576)
+    assert "1.00 МиБ/с" in output[-1]
