@@ -75,6 +75,7 @@ def test_bootstrap_worker_resumes_and_validates_range(server, tmp_path):
     assert state["requests"] == ["bytes=300000-"]
     assert part.read_bytes() == data
     assert any(event["Phase"] == "verify" for event in events)
+    assert any(event["Phase"] == "extract" for event in events), events[-1]["Message"]
     # Data is deliberately not a tar archive: extraction must fail safely.
     assert events[-1]["Phase"] == "error"
     assert not (tmp_path / "runtime").exists()

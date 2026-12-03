@@ -24,6 +24,16 @@ $worker = {
     function status($phase, $message, $current, $total) {
         [PSCustomObject]@{ Phase=$phase; Message=$message; Current=$current; Total=$total }
     }
+    function Get-ArchiveSha256($path) {
+        $stream = [IO.File]::OpenRead($path)
+        $hasher = [Security.Cryptography.SHA256]::Create()
+        try {
+            return ([BitConverter]::ToString($hasher.ComputeHash($stream))).Replace('-', '')
+        } finally {
+            $hasher.Dispose()
+            $stream.Dispose()
+        }
+    }
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $offset = if (Test-Path -LiteralPath $archive -PathType Leaf) { (Get-Item -LiteralPath $archive).Length } else { 0 }
@@ -82,7 +92,7 @@ $worker = {
             return
         }
         status 'verify' 'Проверка SHA-256 загруженного Python...' $expectedSize $expectedSize
-        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+        if ((Get-ArchiveSha256 $archive) -ne $expected) {
             Remove-Item -LiteralPath $archive -Force
             throw 'SHA-256 архива не совпал. Повреждённый файл удалён; попробуйте снова.'
         }

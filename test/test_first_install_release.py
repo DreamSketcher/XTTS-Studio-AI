@@ -75,8 +75,8 @@ def test_runtime_bootstrap_checks_consent_digest_and_existing_runtime():
     assert "Content-Range" in script
     assert "FileShare]::None" in script
     assert "InnerException" in script and "@(32, 33)" in script
-    assert script.index("Get-FileHash") < script.index("& $tar -xzf")
-    assert script.index("Get-FileHash") < script.index("& $candidateExe")
+    assert script.index("if ((Get-ArchiveSha256 $archive)") < script.index("& $tar -xzf")
+    assert script.index("if ((Get-ArchiveSha256 $archive)") < script.index("& $candidateExe")
     assert script.count("Test-Path -LiteralPath $runtime") >= 3
     assert "refusing to overwrite" in script
     assert "75CB501DC11C7B55C6B447C58E4910BCE5B1F609F1017328B4F3A858DFAF5428" in script
