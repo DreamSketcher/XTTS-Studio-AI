@@ -49,9 +49,20 @@ with tempfile.TemporaryDirectory(prefix="xtts-model-ci-", dir=Path.cwd()) as dir
     assert md5.hexdigest() == "4736c072db0c929ca6be932680d0d406"
     assert md5.hexdigest() != marker
     model.replace(str(model) + ".part")
+    original_open = xe._open_url
     xe._open_url = lambda *args, **kwargs: (_ for _ in ()).throw(
         AssertionError("unexpected network")
     )
     xe._download_one(entry, 0, report, None, 1, 1)
     assert model.exists() and not os.path.exists(str(model) + ".part")
+
+    def open_other_files(url, *args, **kwargs):
+        if url.endswith("/model.pth"):
+            raise AssertionError("verified model must not be downloaded twice")
+        return original_open(url, *args, **kwargs)
+
+    xe._open_url = open_other_files
+    result = xe.download_engine(progress_cb=report)
+    assert result["ok"], result
+    assert xe.engine_status(deep=True)["state"] == "ok"
     print("REAL_XTTS_MODEL_WINDOWS_OK", flush=True)
