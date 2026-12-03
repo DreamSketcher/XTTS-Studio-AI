@@ -52,6 +52,51 @@ def child():
         assert gui.ensure_rvc_assets(root) is True
     assert checks == ["consent"] * 5
 
+    gui.messagebox.askyesno = lambda *a, **k: False
+    assert gui.ensure_rvc_assets(root) is False
+    gui.messagebox.askyesno = lambda *a, **k: True
+    release = threading.Event()
+    finished = threading.Event()
+
+    def slow_download(directory, control, callback):
+        callback(dict(stage="download", file="file.pt", overall_done=5, overall_total=10))
+        while not release.is_set():
+            control.checkpoint()
+            time.sleep(0.01)
+        control.checkpoint()
+        finished.set()
+
+    gui.rvc_assets.prepare_assets = slow_download
+
+    def press_pause():
+        top = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
+        for child in top.winfo_children():
+            for button in child.winfo_children():
+                if isinstance(button, tk.Button) and button.cget("text") == gui.t(
+                    "rvc_assets_pause"
+                ):
+                    button.invoke()
+                    return
+        raise AssertionError("pause button not found")
+
+    def press_resume():
+        assert not finished.is_set()
+        top = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
+        for child in top.winfo_children():
+            for button in child.winfo_children():
+                if isinstance(button, tk.Button) and button.cget("text") == gui.t(
+                    "rvc_assets_resume"
+                ):
+                    release.set()
+                    button.invoke()
+                    return
+        raise AssertionError("resume button not found")
+
+    root.after(150, press_pause)
+    root.after(300, press_resume)
+    assert gui.ensure_rvc_assets(root) is True
+    assert finished.is_set()
+
     def blocking(directory, control, callback):
         while True:
             control.checkpoint()
