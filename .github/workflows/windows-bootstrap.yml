@@ -6,6 +6,7 @@ on:
       - bootstrap_runtime.ps1
       - launcher/launcher.c
       - XTTS Studio.exe
+      - Start_XTTS.bat
       - engine/startup_errors.py
       - test/test_startup_errors.py
       - test/test_windows_launcher.py

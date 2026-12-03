@@ -2,9 +2,14 @@
 setlocal
 cd /d "%~dp0"
 if not exist "%~dp0gui.py" goto missing_gui
-if not exist "%~dp0python\runtime\python.exe" call :bootstrap
+if exist "%~dp0python\runtime\python.exe" goto launch
+call :bootstrap
+if errorlevel 11 goto bootstrap_reported
+if errorlevel 10 goto bootstrap_cancelled
+if errorlevel 1 goto bootstrap_failed
 if not exist "%~dp0python\runtime\python.exe" goto missing_runtime
-"%~dp0python\runtime\python.exe" "%~dp0gui.py"
+:launch
+"%~dp0python\runtime\python.exe" -u "%~dp0gui.py"
 if errorlevel 1 (
     echo.
     echo XTTS Studio stopped with an error. See the messages above and logs.
@@ -15,8 +20,24 @@ exit /b 0
 
 :bootstrap
 if not exist "%~dp0bootstrap_runtime.ps1" exit /b 1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0bootstrap_runtime.ps1"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bootstrap_runtime.ps1"
 exit /b %errorlevel%
+
+:bootstrap_reported
+echo Python setup reported an error. Review the error window and logs\bootstrap_runtime_error.log if available.
+pause
+exit /b 1
+
+:bootstrap_cancelled
+echo Python setup was cancelled or is already running in another window.
+pause
+exit /b 0
+
+:bootstrap_failed
+echo ERROR: Python setup stopped unexpectedly. Check the console output above.
+echo Check logs\bootstrap_runtime_error.log if available, folder permissions and free space.
+pause
+exit /b 1
 
 :missing_runtime
 echo ERROR: Bundled Python not found:

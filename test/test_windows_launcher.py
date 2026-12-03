@@ -92,3 +92,55 @@ def test_launcher_reports_python_exit_and_captures_stderr(tmp_path):
     process = subprocess.Popen([str(executable)], cwd=tmp_path)
     assert "ошибка" in _wait_for_error_and_close(process).lower()
     assert b"synthetic gui failure" in (tmp_path / "logs/launcher_output.log").read_bytes()
+
+
+@pytest.mark.parametrize(
+    "bootstrap,expected_code,expected_text",
+    [
+        ("exit 10", 0, "cancelled"),
+        ("exit 11", 1, "reported an error"),
+        ("throw 'synthetic bootstrap failure'", 1, "stopped unexpectedly"),
+    ],
+)
+def test_batch_reports_bootstrap_result_without_launching_partial_runtime(
+    tmp_path, bootstrap, expected_code, expected_text
+):
+    batch = tmp_path / "Start_XTTS.bat"
+    shutil.copy2(ROOT / "Start_XTTS.bat", batch)
+    (tmp_path / "gui.py").write_text("# test\n")
+    (tmp_path / "bootstrap_runtime.ps1").write_text(bootstrap)
+    result = subprocess.run(
+        ["cmd.exe", "/c", str(batch)],
+        cwd=tmp_path,
+        input="",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    assert result.returncode == expected_code, result.stdout + result.stderr
+    assert expected_text in result.stdout
+
+
+def test_batch_never_launches_runtime_created_by_failed_setup(tmp_path):
+    batch = tmp_path / "Start_XTTS.bat"
+    shutil.copy2(ROOT / "Start_XTTS.bat", batch)
+    (tmp_path / "gui.py").write_text("# test\n")
+    (tmp_path / "bootstrap_runtime.ps1").write_text(
+        "New-Item -Type Directory -Force -Path 'python/runtime' | Out-Null; "
+        "[IO.File]::WriteAllText((Join-Path (Get-Location) 'python/runtime/python.exe'), 'invalid'); exit 11"
+    )
+    result = subprocess.run(
+        ["cmd.exe", "/c", str(batch)],
+        cwd=tmp_path,
+        input="",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "reported an error" in result.stdout
+    assert "not a valid" not in result.stderr.lower()

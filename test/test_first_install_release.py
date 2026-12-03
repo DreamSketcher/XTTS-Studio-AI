@@ -24,10 +24,14 @@ def test_launch_diagnostics_is_in_update_payload_without_system_python_fallback(
     data = (ROOT / "Start_XTTS.bat").read_bytes()
     assert b"\r\n" in data
     text = data.decode("ascii")
-    assert 'if not exist "%~dp0python\\runtime\\python.exe" call :bootstrap' in text
+    assert 'if exist "%~dp0python\\runtime\\python.exe" goto launch' in text
+    assert "call :bootstrap" in text
+    assert "if errorlevel 11 goto bootstrap_reported" in text
+    assert "if errorlevel 10 goto bootstrap_cancelled" in text
+    assert "if errorlevel 1 goto bootstrap_failed" in text
     assert 'if not exist "%~dp0python\\runtime\\python.exe" goto missing_runtime' in text
     assert 'if not exist "%~dp0gui.py" goto missing_gui' in text
-    assert '"%~dp0python\\runtime\\python.exe" "%~dp0gui.py"' in text
+    assert '"%~dp0python\\runtime\\python.exe" -u "%~dp0gui.py"' in text
     assert "Do not copy a system python.exe" in text
 
 
