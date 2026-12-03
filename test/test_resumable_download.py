@@ -145,3 +145,33 @@ def test_ignored_range_can_fall_back_without_destroying_old_partial(server, tmp_
     with pytest.raises(RangeNotSupported):
         run(url, data, part, restart_if_range_ignored=False)
     assert part.read_bytes() == data[:100]
+
+
+def test_ignored_range_replays_prefix_and_preserves_it_on_mismatch(server, tmp_path):
+    url, data, state = server
+    part = tmp_path / "file.part"
+    state["mode"] = "ignore"
+    part.write_bytes(data[:200000])
+    replay = []
+    run(
+        url,
+        data,
+        part,
+        replay_if_range_ignored=True,
+        replay_cb=lambda done, total: replay.append((done, total)),
+    )
+    assert replay[-1] == (200000, 200000)
+    assert part.read_bytes() == data
+    part.write_bytes(b"bad prefix")
+    with pytest.raises(RuntimeError, match="отличается"):
+        run(url, data, part, replay_if_range_ignored=True)
+    assert part.read_bytes() == b"bad prefix"
+
+
+def test_invalid_partial_can_be_preserved(server, tmp_path):
+    url, data, _ = server
+    part = tmp_path / "file.part"
+    part.write_bytes(data)
+    with pytest.raises(RuntimeError, match="сохранён"):
+        download_verified(url, part, len(data), "0" * 64, preserve_invalid=True)
+    assert part.read_bytes() == data

@@ -1,0 +1,152 @@
+"""Responsive, consented RVC auxiliary-weight preparation dialog."""
+
+import contextlib
+import queue
+import threading
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+from engine import rvc_assets
+from engine.resumable_download import DownloadControl
+from i18n import t
+
+
+def _worker(events, control, directory, operation):
+    # No Tk objects in this thread: their finalizers must run on the UI thread.
+    try:
+        if operation == "check":
+            result = rvc_assets.missing_files(
+                directory, control, lambda e: events.put(("progress", e))
+            )
+        else:
+            rvc_assets.prepare_assets(directory, control, lambda e: events.put(("progress", e)))
+            result = []
+        events.put(("done", (operation, result, None)))
+    except Exception as exc:
+        events.put(("done", (operation, None, exc)))
+
+
+def ensure_rvc_assets(parent):
+    try:
+        directory = rvc_assets.package_dir()
+    except Exception as error:
+        messagebox.showerror(t("rvc_assets_title"), str(error), parent=parent)
+        return False
+    win = tk.Toplevel(parent)
+    win.title(t("rvc_assets_title"))
+    win.geometry("620x220")
+    win.transient(parent)
+    previous_grab = win.grab_current()
+    win.grab_set()
+    tk.Label(win, text=t("rvc_assets_title"), font=("Segoe UI", 13, "bold")).pack(pady=(16, 8))
+    label = tk.Label(win, text=t("rvc_assets_check"), wraplength=580)
+    label.pack(padx=15, fill="x")
+    bar = ttk.Progressbar(win, maximum=100, length=560)
+    bar.pack(pady=12)
+    details = tk.Label(win, text="")
+    details.pack()
+    buttons = tk.Frame(win)
+    buttons.pack(pady=12)
+    control = DownloadControl()
+    events = queue.SimpleQueue()
+    state = {"worker": None, "result": False, "cancel": False, "paused": False, "done": None}
+
+    def toggle():
+        if state["paused"]:
+            control.resume()
+            state["paused"] = False
+            pause.configure(text=t("rvc_assets_pause"))
+        else:
+            control.pause()
+            state["paused"] = True
+            pause.configure(text=t("rvc_assets_resume"))
+            label.configure(text=t("rvc_assets_pausing"))
+
+    def cancel():
+        state["cancel"] = True
+        control.cancel()
+        pause.configure(state="disabled")
+        cancel_button.configure(state="disabled", text=t("engine_dl_cancel_requested"))
+
+    pause = tk.Button(buttons, text=t("rvc_assets_pause"), command=toggle)
+    pause.pack(side="left", padx=6)
+    cancel_button = tk.Button(buttons, text=t("engine_dl_cancel"), command=cancel)
+    cancel_button.pack(side="left", padx=6)
+    win.protocol("WM_DELETE_WINDOW", cancel)
+
+    def launch(operation):
+        state["done"] = None
+        state["worker"] = threading.Thread(
+            target=_worker, args=(events, control, directory, operation), daemon=True
+        )
+        state["worker"].start()
+
+    def close():
+        with contextlib.suppress(tk.TclError):
+            win.grab_release()
+            win.destroy()
+            if previous_grab and previous_grab.winfo_exists():
+                previous_grab.grab_set()
+
+    def poll():
+        for _ in range(64):
+            try:
+                kind, value = events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "done":
+                state["done"] = value
+            elif not state["paused"] and not state["cancel"]:
+                name = value.get("file", "")
+                stage = value.get("stage")
+                label.configure(
+                    text=(
+                        t("rvc_assets_verifying", name)
+                        if stage == "verify"
+                        else t("rvc_assets_downloading", name)
+                    )
+                )
+                if stage == "replay":
+                    label.configure(
+                        text=t(
+                            "rvc_assets_replay",
+                            name,
+                            value["replay_done"] / 1048576,
+                            value["replay_total"] / 1048576,
+                        )
+                    )
+                total = value.get("overall_total", rvc_assets.TOTAL)
+                done = value.get("overall_done", 0)
+                bar["value"] = done * 100 / total
+                details.configure(
+                    text=t(
+                        "rvc_assets_progress", done / 1048576, total / 1048576, done * 100 / total
+                    )
+                )
+        worker = state["worker"]
+        if state["done"] is not None and not worker.is_alive():
+            worker.join()
+            operation, result, error = state["done"]
+            if state["cancel"]:
+                close()
+            elif error:
+                messagebox.showerror(t("rvc_assets_title"), str(error), parent=win)
+                close()
+            elif operation == "check" and result:
+                if messagebox.askyesno(
+                    t("rvc_assets_title"), t("rvc_assets_consent", ", ".join(result)), parent=win
+                ):
+                    launch("download")
+                    win.after(30, poll)
+                else:
+                    close()
+            else:
+                state["result"] = True
+                close()
+        else:
+            win.after(30, poll)
+
+    launch("check")
+    win.after(30, poll)
+    parent.wait_window(win)
+    return state["result"]

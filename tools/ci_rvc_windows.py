@@ -1,6 +1,8 @@
 """Real Windows test: install the pinned base environment, then install RVC into a staged copy."""
 
 import sys
+import os
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -33,3 +35,15 @@ with tempfile.TemporaryDirectory(prefix="xtts rvc test ", dir=Path.cwd()) as dir
     assert status.get("installed"), status
     assert torch_setup.torch_status(str(target)).get("installed")
     print("REAL_RVC_IMPORT_WINDOWS_OK", flush=True)
+    # Download the real pinned weights through the same app path (no implicit
+    # upstream downloader), then run an actual CPU conversion in a cold process.
+    from engine import rvc_assets
+
+    rvc_assets.prepare_assets(
+        target / "rvc_python", progress_cb=lambda event: print(event, flush=True)
+    )
+    env = dict(
+        os.environ, PYTHONPATH=os.pathsep.join([str(target), str(Path.cwd())]), PYTHONUTF8="1"
+    )
+    subprocess.run([sys.executable, "tools/ci_rvc_inference.py"], env=env, check=True, timeout=900)
+    print("REAL_RVC_ASSETS_AND_INFERENCE_WINDOWS_OK", flush=True)

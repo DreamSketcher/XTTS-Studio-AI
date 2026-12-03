@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+import threading
 from typing import Optional, Dict, Any
 
 from engine.diagnostics import emit as diagnostic_emit, enabled as diagnostics_enabled
@@ -294,6 +295,35 @@ class RVCNotAvailableError(Exception):
     pass
 
 
+_RVC_CONSTRUCTION_LOCK = threading.Lock()
+
+
+def _create_verified_rvc_engine(infer_module, device):
+    """Override the upstream implicit downloader only during construction.
+
+    rvc-python 0.1.5 calls the module-level hook with its package directory.
+    Missing or changed bytes fail closed; inference never starts a network fetch.
+    """
+    from engine import rvc_assets
+
+    directory = rvc_assets.package_dir().resolve()
+    if not hasattr(infer_module, "download_rvc_models"):
+        raise RuntimeError("Несовместимая версия rvc-python: отсутствует проверяемый загрузчик")
+    with _RVC_CONSTRUCTION_LOCK:
+        original = infer_module.download_rvc_models
+
+        def verify_only(requested):
+            if os.path.realpath(requested) != str(directory):
+                raise RuntimeError("Каталог вспомогательных файлов RVC неожиданно изменился")
+            rvc_assets.require_assets(directory)
+
+        infer_module.download_rvc_models = verify_only
+        try:
+            return infer_module.RVCInference(device=device)
+        finally:
+            infer_module.download_rvc_models = original
+
+
 class RVCPostProcessor:
     """
     Retrieval-based Voice Conversion (RVC) post-processor for XTTS Studio.
@@ -364,14 +394,14 @@ class RVCPostProcessor:
             # fairseq/rvc-python обычно печатают tensorboardX, CPU и is_half.
             with _quiet_rvc_console():
                 try:
-                    from rvc_python.infer import RVCInference
+                    from rvc_python import infer as rvc_infer
                 except ImportError as e:
                     raise RVCPipelineError(
                         f"библиотека rvc-python или её зависимость недоступна: {e}. "
                         "Восстановите RVC в настройках окружения."
                     ) from e
 
-                rvc_engine = RVCInference(device=self.device)
+                rvc_engine = _create_verified_rvc_engine(rvc_infer, self.device)
                 rvc_engine.load_model(
                     model_path,
                     version="v2",

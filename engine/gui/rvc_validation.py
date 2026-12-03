@@ -37,4 +37,8 @@ def confirm_rvc_selection(params, parent):
             text = t("dlg_rvc_selection")
         messagebox.showerror(t("dlg_rvc_title"), text, parent=parent)
         return False
+    if params and params.get("rvc_enable"):
+        from engine.gui.rvc_assets_dialog import ensure_rvc_assets
+
+        return ensure_rvc_assets(parent)
     return True

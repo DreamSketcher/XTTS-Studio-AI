@@ -124,6 +124,10 @@ class TestRunInferenceViaLib:
         input_wav.write_text("input")
         output_wav = tmp_path / "out.wav"
 
+        monkeypatch.setattr(
+            "engine.rvc_pipeline._create_verified_rvc_engine",
+            lambda module, device: module.RVCInference(device=device),
+        )
         # мок RVCInference
         mock_infer = MagicMock()
         mock_infer_instance = MagicMock()
@@ -172,8 +176,14 @@ class TestRunInferenceViaLib:
 
         fake_mod = types.ModuleType("rvc_python.infer")
         fake_mod.RVCInference = mock_infer
+        fake_pkg = types.ModuleType("rvc_python")
+        fake_pkg.infer = fake_mod
         monkeypatch.setitem(sys.modules, "rvc_python.infer", fake_mod)
-        monkeypatch.setitem(sys.modules, "rvc_python", types.ModuleType("rvc_python"))
+        monkeypatch.setitem(sys.modules, "rvc_python", fake_pkg)
+        monkeypatch.setattr(
+            "engine.rvc_pipeline._create_verified_rvc_engine",
+            lambda module, device: module.RVCInference(device=device),
+        )
 
         input_wav = tmp_path / "in.wav"
         input_wav.write_text("in")

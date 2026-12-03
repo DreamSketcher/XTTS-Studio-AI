@@ -3,6 +3,10 @@ on:
   push:
     paths:
       - 'tools/ci_rvc_windows.py'
+      - 'tools/ci_rvc_inference.py'
+      - 'engine/rvc_assets.py'
+      - 'engine/rvc_pipeline.py'
+      - 'engine/resumable_download.py'
       - 'engine/env_core/rvc_setup.py'
       - '.github/workflows/windows-real-rvc.yml'
   workflow_dispatch:
