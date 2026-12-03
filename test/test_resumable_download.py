@@ -133,3 +133,15 @@ def test_pause_then_resume_checkpoint():
     control.resume()
     assert done.wait(1)
     thread.join()
+
+
+def test_ignored_range_can_fall_back_without_destroying_old_partial(server, tmp_path):
+    from engine.resumable_download import RangeNotSupported
+
+    url, data, state = server
+    part = tmp_path / "file.part"
+    part.write_bytes(data[:100])
+    state["mode"] = "ignore"
+    with pytest.raises(RangeNotSupported):
+        run(url, data, part, restart_if_range_ignored=False)
+    assert part.read_bytes() == data[:100]

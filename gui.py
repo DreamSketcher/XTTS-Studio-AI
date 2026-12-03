@@ -547,9 +547,14 @@ def _show_startup_recovery_window_impl(
                 if ffmpeg_install:
                     import re
 
-                    match = re.fullmatch(r"FFmpeg: (\d+) / (\d+) байт", line_str)
+                    match = re.match(r"FFmpeg: (\d+) / (\d+) байт(?:\s|$)", line_str)
                     state["download"] = bool(match) or line_str.startswith(
-                        "Скачиваю закреплённый FFmpeg"
+                        (
+                            "Скачиваю компактные FFmpeg",
+                            "Продолжаю почти завершённую загрузку",
+                            "Загрузка ffmpeg",
+                            "Загрузка ffprobe",
+                        )
                     )
                     if match:
                         current, total = map(int, match.groups())
@@ -1150,7 +1155,7 @@ def _ensure_ffmpeg_before_startup():
     """Offer missing audio tools separately; declining leaves WAV available."""
     if sys.platform != "win32" or OPEN_UPDATES_ON_STARTUP:
         return
-    from engine.ffmpeg_setup import ffmpeg_status
+    from engine.ffmpeg_setup import TOTAL_SIZE, ffmpeg_status
 
     if ffmpeg_status():
         return
@@ -1163,8 +1168,9 @@ def _ensure_ffmpeg_before_startup():
         accepted = messagebox.askyesno(
             "XTTS Studio — FFmpeg",
             "FFmpeg или ffprobe отсутствуют либо не работают. Скачать и установить "
-            "закреплённую Windows GPL-сборку FFmpeg (~197 МБ) с GitHub?\n\n"
-            "Она нужна для MP3 и некоторых входных форматов; архив проверяется по SHA-256. "
+            f"закреплённую Windows GPL-сборку FFmpeg 6.1.1 (~{TOTAL_SIZE / 1_000_000:.0f} МБ) с GitHub?\n\n"
+            "Если старый архив почти докачан, установка продолжит его загрузку. "
+            "Она нужна для MP3 и некоторых входных форматов; файлы проверяются по SHA-256. "
             "При отказе приложение продолжит работу, но эти форматы могут быть недоступны.",
             parent=root,
         )

@@ -35,7 +35,13 @@ class DownloadControl:
                 raise InterruptedError("Загрузка отменена; частичный файл сохранён.")
 
 
-def download_verified(url, part, size, sha256, progress_cb=None, control=None):
+class RangeNotSupported(RuntimeError):
+    """A resumable download received a full response where restarting was disallowed."""
+
+
+def download_verified(
+    url, part, size, sha256, progress_cb=None, control=None, *, restart_if_range_ignored=True
+):
     """Keep incomplete data on interruption; never trust it until SHA-256 matches.
 
     The caller must serialize writers to part. An ignored Range restarts at zero.
@@ -62,6 +68,8 @@ def download_verified(url, part, size, sha256, progress_cb=None, control=None):
                 if not match or tuple(map(int, match.groups())) != (offset, size - 1, size):
                     raise RuntimeError("Сервер вернул неверный Content-Range")
             elif status == 200:
+                if offset and not restart_if_range_ignored:
+                    raise RangeNotSupported("Сервер не поддерживает докачку")
                 offset = 0  # ignored Range: overwrite rather than append
             else:
                 raise RuntimeError(f"Неожиданный HTTP-ответ: {status}")
