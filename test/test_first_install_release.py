@@ -75,8 +75,10 @@ def test_runtime_bootstrap_checks_consent_digest_and_existing_runtime():
     assert "Content-Range" in script
     assert "FileShare]::None" in script
     assert "InnerException" in script and "@(32, 33)" in script
-    assert script.index("if ((Get-ArchiveSha256 $archive)") < script.index("& $tar -xzf")
-    assert script.index("if ((Get-ArchiveSha256 $archive)") < script.index("& $candidateExe")
+    assert script.index("if ((Get-ArchiveSha256 $archive)") < script.index("Invoke-Checked $tar @")
+    assert script.index("if ((Get-ArchiveSha256 $archive)") < script.index(
+        "Invoke-Checked $candidateExe @"
+    )
     assert script.count("Test-Path -LiteralPath $runtime") >= 3
     assert "refusing to overwrite" in script
     assert "75CB501DC11C7B55C6B447C58E4910BCE5B1F609F1017328B4F3A858DFAF5428" in script
@@ -94,5 +96,9 @@ def test_launcher_is_windows_x64_gui_and_bootstraps_missing_python():
     source = (ROOT / "launcher/launcher.c").read_text(encoding="utf-8")
     assert "GetSystemDirectoryW" in source and "CreateProcessW" in source
     assert "bootstrap_runtime.ps1" in source and "if (!exists(python))" in source
-    assert source.index("if (!exists(python))") < source.index("run_process(ps, cmd, root, 1)")
-    assert "run_process(python, cmd, root, 0)" in source
+    assert source.index("if (!exists(python))") < source.index(
+        "run_process(ps, cmd, root, log, &error)"
+    )
+    assert "run_process(python, cmd, root, log, &error)" in source
+    assert "launcher_output.log" in source and "report_failure" in source
+    assert "result == 10 || result == 11" in source

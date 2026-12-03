@@ -17,6 +17,16 @@ SITE_PACKAGES = os.path.join(BASE_DIR, "python", "xtts_env", "Lib", "site-packag
 if os.path.exists(SITE_PACKAGES):
     sys.path.insert(0, SITE_PACKAGES)
 
+# Install this before environment recovery/imports: the GUI launcher has no console.
+from engine.startup_errors import report_unhandled, show_startup_error
+
+
+def _global_exception_handler(exc_type, exc_value, exc_tb):
+    report_unhandled(BASE_DIR, exc_type, exc_value, exc_tb)
+
+
+sys.excepthook = _global_exception_handler
+
 # ── ЗАЩИТА ОТ ЗАПУСКА ВТОРОГО ЭКЗЕМПЛЯРА (Single Instance Lock) ──
 # Используем файловый лок в %TEMP%/XTTS Studio.lock для кроссплатформенности.
 # На Windows также пытаемся создать named mutex для надёжности.
@@ -162,16 +172,9 @@ except Exception as exc:
         messagebox.showerror("XTTS Studio AI — окружение", str(exc), parent=_root)
         _root.destroy()
     except Exception:
-        pass
+        show_startup_error(str(exc), "XTTS Studio AI — окружение")
     sys.exit(1)
 
-
-def _global_exception_handler(exc_type, exc_value, exc_tb):
-    traceback.print_exception(exc_type, exc_value, exc_tb)
-    input("Press Enter to exit...")
-
-
-sys.excepthook = _global_exception_handler
 
 try:
     from engine.gui_cyrillic_checker import check_project_path
@@ -350,16 +353,16 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
 
     win = tk.Tk()
     win.title(i18n.t("btn_error_recovery"))
-    win.geometry("500x200")
+    win.geometry("640x360")
     win.resizable(False, False)
 
     try:
         win.update_idletasks()
         sw = win.winfo_screenwidth()
         sh = win.winfo_screenheight()
-        x = (sw - 500) // 2
-        y = (sh - 200) // 2
-        win.geometry(f"500x200+{x}+{y}")
+        x = (sw - 640) // 2
+        y = (sh - 360) // 2
+        win.geometry(f"640x360+{x}+{y}")
     except Exception:
         pass
 
@@ -397,7 +400,7 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
     style.theme_use("clam")
     style.configure("TProgressbar", thickness=12, troughcolor="#333333", background="#2e5b82")
     progress = ttk.Progressbar(
-        win, orient="horizontal", length=460, mode="indeterminate", style="TProgressbar"
+        win, orient="horizontal", length=590, mode="indeterminate", style="TProgressbar"
     )
     progress.pack(padx=20, pady=(0, 10))
     progress.start(10)
@@ -410,6 +413,7 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
     buttons.pack(padx=20, pady=8, anchor="e")
     control = DownloadControl()
     state = {"paused": False, "cancelled": False, "download": False}
+    outcome = {"ok": False, "reported": False, "error": None}
     pause_button = None
 
     if ffmpeg_install:
@@ -531,14 +535,15 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
             # Пытаемся захватить лок установки
             if not _acquire_install_lock("startup_recovery"):
                 # Если не удалось захватить лок — другой процесс восстановления уже идёт
-                win.after(
-                    0,
-                    lambda: messagebox.showwarning(
+                def report_lock():
+                    messagebox.showwarning(
                         i18n.t("update_title"),
                         f"Уже выполняется другая установка ({_get_current_install_type()}).\nДождитесь её завершения.",
                         parent=win,
-                    ),
-                )
+                    )
+                    outcome["reported"] = True
+
+                win.after(0, report_lock)
                 win.after(0, win.destroy)
                 return
 
@@ -573,6 +578,7 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
                         ready.wait()
                         if not answer["retry"]:
                             return
+                outcome["ok"] = True
                 win.after(
                     0,
                     lambda: messagebox.showinfo(
@@ -585,6 +591,7 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
                 from engine.first_run import install_first_environment
 
                 install_first_environment(progress_cb=progress_cb, _lock_held=True)
+                outcome["ok"] = True
                 win.after(
                     0,
                     lambda: messagebox.showinfo(
@@ -615,6 +622,7 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
             # Запускаем автовосстановление
             restored = env_setup.run_error_recovery(progress_cb=progress_cb, _lock_held=True)
             if restored:
+                outcome["ok"] = True
                 win.after(
                     0,
                     lambda: messagebox.showinfo(
@@ -630,18 +638,23 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
                         "Не удалось переустановить библиотеки. Проверьте интернет-соединение.",
                     ),
                 )
-        except Exception as e:
-            # Записываем подробный лог ошибки в logs/ при сбое в потоке
+        except BaseException as e:
             err_trace = traceback.format_exc()
             _log_startup_error(err_trace)
-            err_msg = str(e)
-            win.after(
-                0,
-                lambda: messagebox.showerror(
-                    i18n.t("update_error_title"),
-                    f"Ошибка восстановления:\n{err_msg}\n\nПодробности записаны в logs/startup_recovery_error.log",
-                ),
-            )
+            outcome["error"] = f"{type(e).__name__}: {e}"
+
+            def report_failure():
+                message = (
+                    f"Ошибка установки или восстановления:\n{outcome['error']}\n\n"
+                    "Журналы (если папка доступна): logs/startup_recovery_error.log "
+                    "и logs/recovery_pip_output.log. Проверьте интернет, место и права."
+                )
+                outcome["reported"] = show_startup_error(message, "XTTS Studio — ошибка установки")
+
+            try:
+                win.after(0, report_failure)
+            except Exception:
+                pass
         finally:
             if lock_acquired:
                 _release_install_lock()
@@ -649,6 +662,7 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
 
     threading.Thread(target=_recovery_thread, daemon=True).start()
     win.mainloop()
+    return outcome
 
 
 def _run_scan_with_splash(diagnostics_fn):
@@ -773,18 +787,7 @@ def _startup_dependency_failure(message):
     """Report a blocked startup even when the executable hides its console."""
     _log_startup_error(message)
     print(f"[Core Setup] {message}", file=sys.stderr)
-    try:
-        import tkinter as tk
-        from tkinter import messagebox
-
-        root = tk.Tk()
-        try:
-            root.withdraw()
-            messagebox.showerror("XTTS Studio — зависимости", message, parent=root)
-        finally:
-            root.destroy()
-    except Exception:
-        pass
+    show_startup_error(message, "XTTS Studio — зависимости")
     sys.exit(1)
 
 
@@ -859,9 +862,15 @@ def _ensure_dependencies_before_startup():
             root_temp.destroy()
         if not consent:
             sys.exit(0)
-        _show_startup_recovery_window(["базовое окружение"], initial_install=True)
-        # Failure, interruption or refusal must not be reported as a successful start.
+        outcome = _show_startup_recovery_window(["базовое окружение"], initial_install=True)
+        # Never close silently when a worker failed before it could show an error.
         if is_empty_target(SITE_PACKAGES):
+            if not isinstance(outcome, dict) or not outcome.get("reported"):
+                _startup_dependency_failure(
+                    "Базовое окружение не установлено. Установка прервалась или завершилась с ошибкой. "
+                    "Проверьте logs/startup_recovery_error.log и logs/recovery_pip_output.log, "
+                    "интернет, права на папку и свободное место; затем повторите запуск."
+                )
             sys.exit(1)
         if SITE_PACKAGES not in sys.path:
             sys.path.insert(0, SITE_PACKAGES)
@@ -937,8 +946,9 @@ def _ensure_dependencies_before_startup():
         # Записываем подробный лог ошибки при показе диалога восстановления
         err_trace = traceback.format_exc()
         _log_startup_error(err_trace)
-        print(f"[Core Setup] Ошибка при показе диалога восстановления: {e}")
-        sys.exit(1)
+        _startup_dependency_failure(
+            f"Ошибка восстановления зависимостей: {e}. Подробнее: logs/startup_recovery_error.log"
+        )
 
 
 def _ensure_coqui_tos_agreed_before_startup():

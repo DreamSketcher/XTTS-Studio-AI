@@ -1,6 +1,7 @@
 """Consented first installation of the frozen base environment into an empty target."""
 
 import os
+from collections import deque
 import re
 import subprocess
 import sys
@@ -66,8 +67,10 @@ def _run_pip(args, progress_cb):
         encoding="utf-8",
         errors="replace",
     )
+    tail = deque(maxlen=8)
     try:
         for line in proc.stdout:
+            tail.append(line.rstrip()[-500:])
             if progress_cb:
                 try:
                     progress_cb(line.rstrip())
@@ -76,7 +79,10 @@ def _run_pip(args, progress_cb):
     finally:
         proc.wait()
     if proc.returncode:
-        raise RuntimeError(f"Установка зависимостей pip завершилась с кодом {proc.returncode}")
+        detail = "\n".join(tail)[-2000:]
+        raise RuntimeError(
+            f"Установка зависимостей pip завершилась с кодом {proc.returncode}.\n{detail}"
+        )
 
 
 def _verify_target(target, _result):

@@ -166,3 +166,33 @@ def test_windows_sharing_violation_is_distinguished_from_other_io_errors(tmp_pat
     finally:
         holder.terminate()
         holder.wait(timeout=10)
+
+
+def test_bootstrap_reports_candidate_failure_and_keeps_live_runtime_absent(server, tmp_path):
+    import io
+    import tarfile
+
+    csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    source = tmp_path / "failed.cs"
+    source.write_text(
+        'class Stub { static int Main() { System.Console.Error.WriteLine("synthetic missing library"); return 7; } }'
+    )
+    executable = tmp_path / "failed.exe"
+    result = subprocess.run(
+        [str(csc), "/nologo", f"/out:{executable}", str(source)], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    content = executable.read_bytes()
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as tf:
+        info = tarfile.TarInfo("python/python.exe")
+        info.size = len(content)
+        tf.addfile(info, io.BytesIO(content))
+    url, _, state = server
+    state["data"] = archive.getvalue()
+    events = run_worker(tmp_path, url, state["data"])
+    assert events[-1]["Phase"] == "error"
+    message = events[-1]["Message"]
+    assert "7" in message and "synthetic missing library" in message, message
+    assert events[-1]["Detail"]
+    assert not (tmp_path / "runtime").exists()

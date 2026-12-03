@@ -12,6 +12,20 @@ $expectedSize = 48749854
 $lock = $null
 $job = $null
 $form = $null
+$bootstrapLog = Join-Path (Join-Path $root 'logs') 'bootstrap_runtime_error.log'
+function Write-BootstrapError($message) {
+    try {
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $bootstrapLog)) | Out-Null
+        [IO.File]::AppendAllText($bootstrapLog, "[$([DateTime]::Now.ToString('s'))] $message`r`n`r`n", [Text.Encoding]::UTF8)
+        return $true
+    } catch { return $false }
+}
+function Show-BootstrapError($message, $detail) {
+    $saved = Write-BootstrapError ($message + "`r`n" + $detail)
+    $where = if ($saved) { "Подробный журнал: $bootstrapLog" } else { 'Не удалось записать журнал в папку logs. Проверьте права доступа и свободное место.' }
+    $display = if ($message.Length -gt 3000) { $message.Substring(0, 3000) + '…' } else { $message }
+    [System.Windows.Forms.MessageBox]::Show("$display`n`n$where`n`nМожно повторить установку; незавершённая загрузка сохраняется.", 'XTTS Studio — ошибка установки Python', 'OK', 'Error') | Out-Null
+}
 
 # The worker never takes the lock: it is held by the parent window for the
 # lifetime of the job. Start-Job is stopped by PowerShell when its owner exits.
@@ -21,8 +35,22 @@ $worker = {
     $archive = Join-Path $pythonDir '.runtime-python-3.11.18.tar.gz.part'
     $stage = $null
     $moved = $false
-    function status($phase, $message, $current, $total) {
-        [PSCustomObject]@{ Phase=$phase; Message=$message; Current=$current; Total=$total }
+    $step = 'подготовка'
+    function status($phase, $message, $current, $total, $detail = '') {
+        [PSCustomObject]@{ Phase=$phase; Message=$message; Current=$current; Total=$total; Detail=$detail }
+    }
+    function Invoke-Checked($path, $arguments, $description) {
+        $oldPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $output = @(& $path @arguments 2>&1)
+            $exitCode = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $oldPreference }
+        if ($exitCode -ne 0) {
+            $lines = ($output | ForEach-Object { $_.ToString() }) -join "`n"
+            if ($lines.Length -gt 4000) { $lines = $lines.Substring($lines.Length - 4000) }
+            throw "$description (код $exitCode). $lines"
+        }
     }
     function Get-ArchiveSha256($path) {
         $stream = [IO.File]::OpenRead($path)
@@ -39,6 +67,7 @@ $worker = {
         $offset = if (Test-Path -LiteralPath $archive -PathType Leaf) { (Get-Item -LiteralPath $archive).Length } else { 0 }
         if ($offset -gt $expectedSize) { Remove-Item -LiteralPath $archive -Force; $offset = 0 }
         if ($offset -lt $expectedSize) {
+            $step = 'скачивание Python'
             status 'download' 'Подключение к GitHub: Python 3.11.18' $offset $expectedSize
             $request = [Net.HttpWebRequest]::Create($url)
             $request.UserAgent = 'XTTS-Studio-Installer'
@@ -91,6 +120,7 @@ $worker = {
             status 'paused' 'Загрузка приостановлена. Файл сохранён для продолжения.' $offset $expectedSize
             return
         }
+        $step = 'проверка SHA-256'
         status 'verify' 'Проверка SHA-256 загруженного Python...' $expectedSize $expectedSize
         if ((Get-ArchiveSha256 $archive) -ne $expected) {
             Remove-Item -LiteralPath $archive -Force
@@ -101,33 +131,34 @@ $worker = {
         New-Item -ItemType Directory -Path $stage | Out-Null
         $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
         if (-not (Test-Path -LiteralPath $tar -PathType Leaf)) { throw 'Windows tar.exe не найден.' }
+        $step = 'распаковка Python'
         status 'extract' 'Распаковка Python. Не закрывайте окно...' 0 0
-        & $tar -xzf $archive -C $stage 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Ошибка распаковки (tar: $LASTEXITCODE)." }
+        Invoke-Checked $tar @('-xzf', $archive, '-C', $stage) 'Ошибка распаковки Python'
         $candidate = Join-Path $stage 'python'
         $candidateExe = Join-Path $candidate 'python.exe'
         if (-not (Test-Path -LiteralPath $candidateExe -PathType Leaf)) { throw 'Неожиданное содержимое архива Python.' }
+        $step = 'проверка Python, pip и Tk'
         status 'verify' 'Проверка Python, pip и Tk...' 0 0
-        & $candidateExe -I -c "import sys, struct, tkinter, pip; assert sys.version_info[:2] == (3, 11) and struct.calcsize('P') == 8; r=tkinter.Tk(); r.withdraw(); r.update(); r.destroy()" 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Python, pip или Tcl/Tk не прошли проверку.' }
+        Invoke-Checked $candidateExe @('-I', '-c', "import sys, struct, tkinter, pip; assert sys.version_info[:2] == (3, 11) and struct.calcsize('P') == 8; r=tkinter.Tk(); r.withdraw(); r.update(); r.destroy()") 'Python, pip или Tcl/Tk не прошли проверку'
         if (Test-Path -LiteralPath $runtime) { throw 'Runtime appeared during setup; refusing to overwrite it.' }
+        $step = 'установка и финальная проверка'
         status 'install' 'Установка Python и финальная проверка...' 0 0
         Move-Item -LiteralPath $candidate -Destination $runtime
         $moved = $true
         $exe = Join-Path $runtime 'python.exe'
-        & $exe -I -c "import sys, tkinter, pip; assert sys.version_info[:2] == (3, 11); r=tkinter.Tk(); r.withdraw(); r.update(); r.destroy()" 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Python не прошёл финальную проверку.' }
+        Invoke-Checked $exe @('-I', '-c', "import sys, tkinter, pip; assert sys.version_info[:2] == (3, 11); r=tkinter.Tk(); r.withdraw(); r.update(); r.destroy()") 'Python не прошёл финальную проверку'
         $moved = $false
         Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
         status 'done' 'Python установлен и проверен.' $expectedSize $expectedSize
     } catch {
+        $failure = $_
         if ($moved -and $stage -and (Test-Path -LiteralPath $runtime)) {
             try { Move-Item -LiteralPath $runtime -Destination (Join-Path $stage 'python') } catch {
-                status 'error' "Ошибка отката runtime: $($_.Exception.Message). Не удаляйте файлы; проверьте каталог python/runtime." 0 0
+                status 'error' "Этап: $step. Ошибка отката runtime: $($_.Exception.Message). Не удаляйте файлы; проверьте каталог python/runtime." 0 0 ($failure.ToString() + "`n" + $failure.ScriptStackTrace + "`nОткат: " + $_.ToString())
                 return
             }
         }
-        status 'error' $_.Exception.Message 0 0
+        status 'error' "Этап: $step. $($failure.Exception.Message)" 0 0 ($failure.ToString() + "`n" + $failure.ScriptStackTrace)
     } finally {
         if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -146,7 +177,7 @@ try {
         while ($cause.InnerException) { $cause = $cause.InnerException }
         if ($cause -is [System.IO.IOException] -and (($cause.HResult -band 0xFFFF) -in @(32, 33))) {
             [System.Windows.Forms.MessageBox]::Show('Установка Python уже запущена в другом окне. Найдите это окно на панели задач и дождитесь завершения. Не удаляйте файл блокировки.', 'XTTS Studio — установка уже выполняется', 'OK', 'Information') | Out-Null
-            exit 1
+            exit 10 # already explained to the user
         }
         throw
     }
@@ -155,7 +186,7 @@ try {
     $answer = [System.Windows.Forms.MessageBox]::Show(
         "Встроенный Python отсутствует. Скачать Python 3.11.18 для Windows x64 (~49 МБ) из закреплённого релиза python-build-standalone на GitHub?`n`nАрхив проверяется по SHA-256. Далее приложение отдельно запросит согласие на установку пакетов и модели XTTS.",
         'XTTS Studio — первая установка', 'YesNo', 'Question')
-    if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { exit 1 }
+    if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { exit 10 }
     $control = Join-Path $pythonDir '.runtime-bootstrap-pause'
     Remove-Item -LiteralPath $control -Force -ErrorAction SilentlyContinue
     $form = New-Object System.Windows.Forms.Form
@@ -179,11 +210,11 @@ try {
     $close = New-Object System.Windows.Forms.Button
     $close.Location = New-Object System.Drawing.Point(430, 150); $close.Size = New-Object System.Drawing.Size(120, 32)
     $close.Text = 'Закрыть'; $form.Controls.Add($close)
-    $state = @{ Phase='starting'; Job=$null; Closing=$false; Success=$false; Error=$null }
+    $state = @{ Phase='starting'; Job=$null; Closing=$false; Success=$false; Error=$null; ErrorShown=$false }
     $start = {
         Remove-Item -LiteralPath $control -Force -ErrorAction SilentlyContinue
         if ($state.Job) { Remove-Job -Job $state.Job -Force -ErrorAction SilentlyContinue }
-        $state.Phase = 'starting'; $state.Error = $null
+        $state.Phase = 'starting'; $state.Error = $null; $state.ErrorShown = $false
         $toggle.Text = 'Пауза'; $toggle.Enabled = $false
         $label.Text = 'Подготовка загрузки Python...'
         $state.Job = Start-Job -ScriptBlock $worker -ArgumentList $pythonDir,$runtime,$url,$expected,$expectedSize,$control
@@ -209,6 +240,7 @@ try {
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 250
     $timer.Add_Tick({
+        try {
         if (-not $state.Job) { return }
         foreach ($item in @(Receive-Job -Job $state.Job -ErrorAction SilentlyContinue)) {
             if (-not $item.Phase) { continue }
@@ -218,25 +250,49 @@ try {
                 $detail.Text = '{0:N1} / {1:N1} МиБ ({2:N1}%)' -f ($item.Current / 1MB), ($item.Total / 1MB), (100 * $item.Current / $item.Total)
             } else { $bar.Style = 'Marquee'; $detail.Text = '' }
             $toggle.Enabled = $item.Phase -eq 'download' -and -not (Test-Path -LiteralPath $control)
-            if ($item.Phase -eq 'error') { $state.Error = $item.Message }
+            if ($item.Phase -eq 'error' -and -not $state.ErrorShown) {
+                $state.Error = [string]$item.Message
+                $state.ErrorShown = $true
+                Show-BootstrapError $state.Error ([string]$item.Detail)
+            }
         }
         if ($state.Job.State -in @('Completed', 'Failed', 'Stopped')) {
             if ($state.Phase -eq 'done') { $state.Success = $true; $form.Close(); return }
             if ($state.Closing) { $form.Close(); return }
             if ($state.Phase -ne 'paused' -and $state.Phase -ne 'error') {
                 $state.Phase = 'error'; $label.Text = 'Процесс установки прерван. Можно повторить.'
+                $reason = $state.Job.JobStateInfo.Reason
+                if (-not $reason -and $state.Job.ChildJobs.Count) { $reason = $state.Job.ChildJobs[0].JobStateInfo.Reason }
+                $state.Error = "Установщик Python неожиданно остановился. Состояние: $($state.Job.State). Причина: $reason"
+                $state.ErrorShown = $true
+                Show-BootstrapError $state.Error ''
             }
             $bar.Style = 'Continuous'; $toggle.Text = 'Продолжить'; $toggle.Enabled = $true
         }
+        } catch {
+            if (-not $state.ErrorShown) {
+                $state.Error = "Ошибка отображения состояния установки: $($_.Exception.Message)"
+                $state.ErrorShown = $true
+                Show-BootstrapError $state.Error ($_.ToString() + "`n" + $_.ScriptStackTrace)
+            }
+        }
     })
-    $form.Add_Shown({ & $start; $timer.Start() })
+    $form.Add_Shown({
+        try { & $start; $timer.Start() } catch {
+            $state.Error = "Не удалось запустить процесс установки Python: $($_.Exception.Message)"
+            $state.ErrorShown = $true
+            Show-BootstrapError $state.Error ($_.ToString() + "`n" + $_.ScriptStackTrace)
+            $form.Close()
+        }
+    })
     [void]$form.ShowDialog()
     $timer.Stop()
     if ($state.Success) { exit 0 }
-    exit 1
+    if ($state.ErrorShown) { exit 11 }
+    exit 10 # user closed/paused or declined
 } catch {
-    [System.Windows.Forms.MessageBox]::Show("Не удалось подготовить Python: $($_.Exception.Message)`n`nСистемный Python не изменён. Проверьте доступ к папке приложения и свободное место.", 'XTTS Studio — ошибка установки', 'OK', 'Error') | Out-Null
-    exit 1
+    Show-BootstrapError "Не удалось подготовить Python: $($_.Exception.Message)" ($_.ToString() + "`n" + $_.ScriptStackTrace)
+    exit 11
 } finally {
     if ($state -and $state.Job) { Remove-Job -Job $state.Job -Force -ErrorAction SilentlyContinue }
     if ($form) { $form.Dispose() }

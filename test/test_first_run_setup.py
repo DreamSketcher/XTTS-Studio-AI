@@ -246,3 +246,33 @@ def test_incomplete_diagnostics_do_not_allow_start(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         guard()
     assert exc.value.code == 1
+
+
+def test_pip_failure_reports_code_and_last_output(monkeypatch):
+    class FakeProcess:
+        stdout = iter(["collecting package\n", "ERROR: no space left\n"])
+        returncode = 1
+
+        def wait(self):
+            return self.returncode
+
+    monkeypatch.setattr(first_run.subprocess, "Popen", lambda *args, **kwargs: FakeProcess())
+    with pytest.raises(RuntimeError, match="no space left") as exc:
+        first_run._run_pip(["install", "some-package"], None)
+    assert "кодом 1" in str(exc.value)
+
+
+def test_unreported_first_install_failure_is_visible(tmp_path, monkeypatch):
+    guard, _ = _startup_function(tmp_path / "site", lambda *args, **kwargs: True, monkeypatch)
+    guard.__globals__["_show_startup_recovery_window"] = lambda *args, **kwargs: {"reported": False}
+    messages = []
+
+    def report(message):
+        messages.append(message)
+        raise SystemExit(1)
+
+    guard.__globals__["_startup_dependency_failure"] = report
+    with pytest.raises(SystemExit):
+        guard()
+    assert "Базовое окружение не установлено" in messages[0]
+    assert "logs/" in messages[0]
