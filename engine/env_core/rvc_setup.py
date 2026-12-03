@@ -544,6 +544,8 @@ def _install_rvc(progress_cb=None, site_packages=None) -> dict:
         emit(f"❌ Ошибка при установке rvc-python: pip завершился с кодом {proc.returncode}")
         raise RuntimeError(f"pip завершился с кодом {proc.returncode}")
 
+    _restore_rvc_assets(site_packages)
+
     # Читаем реальные Requires-Dist из только что установленного dist-info.
     extra_deps = []
     fairseq_spec = None
@@ -949,11 +951,40 @@ def uninstall_rvc(progress_cb=None, *, _lock_held=False) -> bool:
         return True
 
 
+_RVC_ASSET_BACKUP = ".rvc-auxiliary-saved"
+
+
+def _save_rvc_assets(site_packages):
+    source = os.path.join(site_packages, "rvc_python", "base_model")
+    backup = os.path.join(site_packages, _RVC_ASSET_BACKUP)
+    if os.path.lexists(source):
+        if os.path.lexists(backup):
+            raise RuntimeError(
+                f"Две копии весов RVC обнаружены; файлы сохранены. Проверьте {backup}"
+            )
+        os.replace(source, backup)
+
+
+def _restore_rvc_assets(site_packages):
+    backup = os.path.join(site_packages, _RVC_ASSET_BACKUP)
+    if not os.path.lexists(backup):
+        return
+    destination = os.path.join(site_packages, "rvc_python", "base_model")
+    if os.path.lexists(destination):
+        raise RuntimeError(
+            f"Не удалось восстановить веса RVC: путь занят. Файлы сохранены в {backup}"
+        )
+    if not os.path.isdir(os.path.dirname(destination)):
+        raise RuntimeError("Пакет RVC не установлен; сохранённые веса не перенесены")
+    os.replace(backup, destination)
+
+
 def _uninstall_rvc(progress_cb=None, site_packages=None) -> bool:
     """Remove only RVC's own package; shared fairseq, hydra, av etc. are retained."""
     site_packages = site_packages or SITE_PACKAGES
     if not os.path.isdir(site_packages):
         return True
+    _save_rvc_assets(site_packages)
     for name in _rvc_entries(site_packages):
         full = os.path.join(site_packages, name)
         if os.path.isdir(full):
@@ -961,5 +992,5 @@ def _uninstall_rvc(progress_cb=None, site_packages=None) -> bool:
         else:
             os.remove(full)
     if progress_cb:
-        progress_cb("RVC удалён из копии; общие зависимости сохранены.")
+        progress_cb("RVC удалён из копии; общие зависимости и вспомогательные веса сохранены.")
     return True

@@ -230,3 +230,36 @@ def test_rvc_wheel_download_is_pinned_to_expected_bytes(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="SHA-256"):
         rvc._download_verified_wheel(rvc._RVC_WHEEL_URL, rvc._RVC_WHEEL, "0" * 64, str(tmp_path))
     assert Path(wheel).read_bytes() == b"wrong"
+
+
+def test_uninstall_and_reinstall_preserve_rvc_weights_and_partial_data(tmp_path):
+    package = tmp_path / "rvc_python"
+    base = package / "base_model"
+    base.mkdir(parents=True)
+    (base / "hubert_base.pt").write_bytes(b"weights")
+    (base / "rmvpe.pt.part").write_bytes(b"incomplete")
+    (package / "infer.py").write_text("code")
+    rvc._uninstall_rvc(site_packages=str(tmp_path))
+    assert not package.exists()
+    backup = tmp_path / rvc._RVC_ASSET_BACKUP
+    assert (backup / "hubert_base.pt").read_bytes() == b"weights"
+    assert (backup / "rmvpe.pt.part").read_bytes() == b"incomplete"
+    package.mkdir()
+    rvc._restore_rvc_assets(str(tmp_path))
+    assert (base / "rmvpe.pt.part").read_bytes() == b"incomplete"
+    assert not backup.exists()
+
+
+def test_rvc_asset_backup_conflicts_fail_without_removing_either_copy(tmp_path):
+    base = tmp_path / "rvc_python" / "base_model"
+    base.mkdir(parents=True)
+    (base / "x").write_bytes(b"original")
+    backup = tmp_path / rvc._RVC_ASSET_BACKUP
+    backup.mkdir()
+    (backup / "x").write_bytes(b"saved")
+    with pytest.raises(RuntimeError, match="Две копии"):
+        rvc._uninstall_rvc(site_packages=str(tmp_path))
+    with pytest.raises(RuntimeError, match="путь занят"):
+        rvc._restore_rvc_assets(str(tmp_path))
+    assert (base / "x").read_bytes() == b"original"
+    assert (backup / "x").read_bytes() == b"saved"
