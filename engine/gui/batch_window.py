@@ -29,6 +29,7 @@ except ImportError:
 from engine.gui.colors import Colors, scaled_font_size, scaled_size
 from engine.gui.license_consent import confirm_coqui_tos
 from engine.gui.rvc_validation import confirm_rvc_selection
+from engine.diagnostics import emit as diagnostic_emit
 from engine.gui.tooltip import ToolTip
 from engine.gui.widgets import CompatCTkFrame, CompatCTkButton, CompatCTkLabel
 import customtkinter as ctk
@@ -362,6 +363,7 @@ def open_batch_window():
         if quality_name not in _quality_params:
             quality_name = "Высокое качество"
         params = _quality_params[quality_name]
+        diagnostic_emit("Batch request", f"quality={quality_name!r}; file_count={len(_files)}")
         if not confirm_rvc_selection({k: v.get() for k, v in params.items()}, parent=win):
             return
         # Предполётная проверка CPML (issue #4): не ставим пакет в очередь без согласия.

@@ -19,6 +19,7 @@ from engine import rvc_catalog as _pkg
 from engine.rvc_catalog import _constants as _C
 
 from engine.updater import _urlopen_with_retry, _is_cancelled
+from engine.diagnostics import emit as diagnostic_emit
 
 
 def local_model_path(entry: dict) -> str:
@@ -175,10 +176,12 @@ def _extract_rvc_from_zip(zip_path: str, dest_pth: str) -> bool:
         with zipfile.ZipFile(zip_path, "r") as zf:
             infos = [info for info in zf.infolist() if not info.is_dir()]
             if len(infos) > _C.RVC_ARCHIVE_MAX_MEMBERS:
+                diagnostic_emit("RVC archive rejected", "too many members")
                 return False
             names = [info.filename for info in infos]
             pths = [n for n in names if n.lower().endswith(".pth")]
             if not pths:
+                diagnostic_emit("RVC archive rejected", "no .pth member")
                 return False
 
             def _sz(n):
@@ -198,6 +201,9 @@ def _extract_rvc_from_zip(zip_path: str, dest_pth: str) -> bool:
                 return (info.file_size / compressed) <= _C.RVC_ARCHIVE_MAX_COMPRESSION_RATIO
 
             if not _member_is_safe(chosen_pth):
+                diagnostic_emit(
+                    "RVC archive rejected", "model size or compression ratio exceeds limit"
+                )
                 return False
 
             os.makedirs(os.path.dirname(dest_pth), exist_ok=True)
@@ -226,13 +232,37 @@ def _extract_rvc_from_zip(zip_path: str, dest_pth: str) -> bool:
                 except Exception:
                     _C._cleanup_tmp(dest_idx + ".extracting")
         return True
-    except Exception:
+    except Exception as error:
+        diagnostic_emit("RVC archive extraction failed", f"target={dest_pth!r}", error=error)
         return False
 
 
 # ----------------------------------------------------------------
 #  download_model
 # ----------------------------------------------------------------
+
+
+def _is_pytorch_checkpoint_zip(path: str) -> bool:
+    """Modern torch.save .pth files are ZIP containers, not model bundles.
+
+    Inspect names only; never unpickle or trust a downloaded checkpoint here.
+    """
+    try:
+        with zipfile.ZipFile(path) as archive:
+            infos = archive.infolist()
+            if len(infos) > _C.RVC_ARCHIVE_MAX_MEMBERS:
+                return False
+            names = {info.filename for info in infos if not info.is_dir()}
+            if any(name.lower().endswith(".pth") for name in names):
+                return False
+            for name in names:
+                if name.endswith("/data.pkl"):
+                    prefix = name[: -len("data.pkl")]
+                    if prefix + "version" in names:
+                        return True
+    except (OSError, zipfile.BadZipFile):
+        pass
+    return False
 
 
 def download_model(entry: dict, progress_callback=None, cancelled_flag=None) -> bool:
@@ -245,6 +275,11 @@ def download_model(entry: dict, progress_callback=None, cancelled_flag=None) -> 
     url = entry.get("url") or ""
     expected_sha256 = entry.get("sha256")
     dest_pth = local_model_path(entry)
+    diagnostic_emit(
+        "RVC download start",
+        f"name={entry.get('name')!r}; host={urllib.parse.urlparse(url).hostname!r}; "
+        f"target={dest_pth!r}; downloadable={entry.get('downloadable')!r}",
+    )
 
     if entry.get("downloadable") is False or not _pkg._is_direct_downloadable(url):
         return False
@@ -261,10 +296,12 @@ def download_model(entry: dict, progress_callback=None, cancelled_flag=None) -> 
         _pkg._download_bytes_to_file(url, tmp, progress_callback, cancelled_flag)
         if _C._download_is_html_error(tmp):
             raise RuntimeError("сервер вернул HTML-страницу вместо файла модели")
-    except InterruptedError:
+    except InterruptedError as error:
+        diagnostic_emit("RVC download cancelled", f"target={dest_pth!r}", error=error)
         _C._cleanup_tmp(tmp)
         return False
     except Exception as e:
+        diagnostic_emit("RVC download failed", f"target={dest_pth!r}", error=e)
         print(f"[RVC] Ошибка скачивания {entry.get('name', entry.get('id'))}: {e}")
         _C._cleanup_tmp(tmp)
         return False
@@ -272,6 +309,7 @@ def download_model(entry: dict, progress_callback=None, cancelled_flag=None) -> 
     if expected_sha256:
         actual = _C._sha256_of_file(tmp)
         if actual.lower() != expected_sha256.lower():
+            diagnostic_emit("RVC integrity failed", f"target={dest_pth!r}; SHA-256 mismatch")
             print(
                 f"[RVCCatalog] SHA256 не совпадает для {entry.get('name')}: "
                 f"ожидалось {expected_sha256}, получено {actual}"
@@ -284,27 +322,41 @@ def download_model(entry: dict, progress_callback=None, cancelled_flag=None) -> 
         with open(tmp, "rb") as f:
             magic = f.read(4)
         if magic[:2] == b"PK" or path_ext == ".zip":
-            is_zip = True
+            is_zip = not (path_ext != ".zip" and _is_pytorch_checkpoint_zip(tmp))
         elif path_ext == ".pth":
             is_zip = False
     except Exception:
         is_zip = path_ext == ".zip"
 
+    diagnostic_emit(
+        "RVC downloaded format", f"target={dest_pth!r}; bundle_zip={is_zip}; extension={path_ext!r}"
+    )
     try:
         if is_zip:
             ok = _pkg._extract_rvc_from_zip(tmp, dest_pth)
             _C._cleanup_tmp(tmp)
             if not ok or not os.path.isfile(dest_pth):
+                diagnostic_emit(
+                    "RVC extraction failed",
+                    f"target={dest_pth!r}; no usable .pth in bundle or archive rejected",
+                )
                 return False
             _pkg._save_local_model_metadata(entry, dest_pth)
+            diagnostic_emit(
+                "RVC download saved", f"path={dest_pth!r}; exists={os.path.isfile(dest_pth)}"
+            )
             return True
         else:
             if os.path.exists(dest_pth):
                 os.remove(dest_pth)
             shutil.move(tmp, dest_pth)
             _pkg._save_local_model_metadata(entry, dest_pth)
+            diagnostic_emit(
+                "RVC download saved", f"path={dest_pth!r}; exists={os.path.isfile(dest_pth)}"
+            )
             return True
     except Exception as e:
+        diagnostic_emit("RVC finalization failed", f"target={dest_pth!r}", error=e)
         print(f"[RVCCatalog] Ошибка финализации {entry.get('name')}: {e}")
         _C._cleanup_tmp(tmp)
         return False

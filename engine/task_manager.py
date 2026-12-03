@@ -3,7 +3,7 @@ import threading
 import traceback
 
 from engine.tts_runner import run_tts
-
+from engine.diagnostics import emit as diagnostic_emit
 
 # Служебный маркер для мгновенной разблокировки q.get() в _loop() при stop().
 # Никогда не попадает в get_queue()/UI — фильтруется явно.
@@ -161,9 +161,14 @@ class TaskManager:
                     task.status = "done"
                     task.progress = 100
 
-            except Exception:
+            except Exception as error:
                 task.status = "error"
                 task.error = traceback.format_exc()
+                diagnostic_emit(
+                    "Generation failed",
+                    f"task={getattr(task, 'id', None)!r}; quality={getattr(task, 'quality', None)!r}",
+                    error=error,
+                )
 
             self._notify(task)
             self.q.task_done()

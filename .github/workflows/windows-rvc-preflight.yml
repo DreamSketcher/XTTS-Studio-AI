@@ -3,6 +3,17 @@ on:
   push:
     paths:
       - 'engine/rvc_pipeline.py'
+      - 'engine/diagnostics.py'
+      - 'engine/rvc_catalog/**'
+      - 'engine/task_manager.py'
+      - 'engine/gui/chat_window/theme_settings.py'
+      - 'engine/gui/theme_manager.py'
+      - 'engine/gui/console.py'
+      - 'engine/gui/rvc_model_dropdown.py'
+      - 'test/test_console_diagnostics.py'
+      - 'test/test_diagnostics_windows.py'
+      - 'test/test_rvc_catalog.py'
+      - 'test/test_console_batching.py'
       - 'engine/tts/**'
       - 'engine/gui/rvc_validation.py'
       - 'engine/gui/generation.py'
@@ -27,5 +38,5 @@ jobs:
         run: |
           python -c "import engine.gui.generation"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pytest -q --tb=short test/test_rvc_preflight.py test/test_rvc_pipeline.py test/test_generation.py
+          python -m pytest -q --tb=short test/test_rvc_preflight.py test/test_rvc_pipeline.py test/test_generation.py test/test_rvc_catalog.py test/test_console_diagnostics.py test/test_diagnostics_windows.py test/test_console_batching.py test/test_theme_manager.py
           exit $LASTEXITCODE

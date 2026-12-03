@@ -8,6 +8,8 @@ import sys
 import time
 from typing import Optional, Dict, Any
 
+from engine.diagnostics import emit as diagnostic_emit, enabled as diagnostics_enabled
+
 # rvc-python/fairseq печатают много служебных INFO и print() прямо в консоль.
 # Глушим их только внутри вызова RVC; собственные краткие строки [RVC] выводим
 # снаружи этого контекста.
@@ -232,16 +234,29 @@ def validate_rvc_selection(params, models_dir: str) -> None:
     Do not implicitly turn off RVC: that would silently change the output voice.
     """
     params = params or {}
+    name = str(params.get("rvc_model") or "").strip()
+    if diagnostics_enabled():
+        diagnostic_emit(
+            "RVC preflight",
+            f"enabled={bool(params.get('rvc_enable', False))}; model={name!r}; "
+            f"models_dir={os.path.abspath(models_dir)!r}; cwd={os.getcwd()!r}; "
+            f"pipeline={os.path.abspath(__file__)!r}; trace_version=1; "
+            f"dir_exists={os.path.isdir(models_dir)}",
+        )
     if not params.get("rvc_enable", False):
         return
-    name = str(params.get("rvc_model") or "").strip()
     if not name or name == "Не выбрана":
         raise RVCSelectionError("selection")
     try:
         model_path, _ = _safe_model_paths(models_dir, name)
     except RVCPipelineError as exc:
         raise RVCSelectionError("selection") from exc
-    if not os.path.isfile(model_path):
+    exists = os.path.isfile(model_path)
+    diagnostic_emit(
+        "RVC model lookup",
+        f"path={model_path!r}; file_exists={exists}; trust_record={os.path.isfile(model_path + '.trust.json')}",
+    )
+    if not exists:
         raise RVCSelectionError("missing", model_path)
 
 
@@ -301,6 +316,11 @@ class RVCPostProcessor:
         успешное завершение и одна понятная ошибка на уровне вызывающего кода.
         """
         model_path, index_path = _safe_model_paths(self.models_dir, model_name)
+        diagnostic_emit(
+            "RVC inference lookup",
+            f"model={model_name!r}; path={model_path!r}; file_exists={os.path.isfile(model_path)}; "
+            f"index_exists={os.path.isfile(index_path)}; device={self.device!r}",
+        )
 
         if not os.path.exists(model_path):
             raise RVCPipelineError(f"модель не найдена: {model_path}")
@@ -374,6 +394,11 @@ class RVCPostProcessor:
         Ideal for standalone executable environments or pre-built RVC packages.
         """
         model_path, index_path = _safe_model_paths(self.models_dir, model_name)
+        diagnostic_emit(
+            "RVC inference lookup",
+            f"model={model_name!r}; path={model_path!r}; file_exists={os.path.isfile(model_path)}; "
+            f"index_exists={os.path.isfile(index_path)}; device={self.device!r}",
+        )
 
         if not os.path.exists(model_path):
             raise RVCPipelineError(f"модель не найдена: {model_path}")

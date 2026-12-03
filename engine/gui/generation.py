@@ -23,6 +23,7 @@ from engine.history_store import _save_history
 from engine.gui import textbox
 from engine.gui.license_consent import confirm_coqui_tos
 from engine.gui.rvc_validation import confirm_rvc_selection
+from engine.diagnostics import emit as diagnostic_emit
 from engine.gui.statusbar import set_status, set_stage, set_progress
 from engine.gui.textbox import (
     lock_textbox,
@@ -431,6 +432,9 @@ def generate():
         quality_name = "Высокое качество"
         quality_var.set(quality_name)
     params = quality_params[quality_name]
+    diagnostic_emit(
+        "Generation request", f"quality={quality_name!r}; gui_module={os.path.abspath(__file__)!r}"
+    )
     if not confirm_rvc_selection({k: v.get() for k, v in params.items()}, parent=root):
         return
     # Предполётная проверка CPML: не ставим заведомо обречённую задачу в
