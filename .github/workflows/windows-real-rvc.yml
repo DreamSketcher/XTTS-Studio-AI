@@ -1,0 +1,30 @@
+name: Windows real RVC installation
+on:
+  push:
+    paths:
+      - 'tools/ci_rvc_windows.py'
+      - 'engine/env_core/rvc_setup.py'
+      - '.github/workflows/windows-real-rvc.yml'
+  workflow_dispatch:
+jobs:
+  real-rvc:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Real base and optional RVC installation
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Get-Location).Path
+          python tools/ci_rvc_windows.py *> rvc-output.txt
+          $code = $LASTEXITCODE
+          $output = Get-Content rvc-output.txt -Tail 100 | Out-String
+          Write-Host $output
+          if ($code -ne 0) {
+            $encoded = $output.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$encoded"
+            exit $code
+          }
