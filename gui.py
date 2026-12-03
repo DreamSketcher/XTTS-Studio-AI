@@ -338,6 +338,14 @@ def _show_startup_install_window(variant):
     win.mainloop()
 
 
+def _destroy_progress_window(win, progress):
+    """Cancel ttk's recurring Tcl timer before destroying its interpreter."""
+    try:
+        progress.stop()
+    finally:
+        win.destroy()
+
+
 def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg_install=False):
     """
     Отображает легковесное Tkinter окно автоматического восстановления
@@ -544,7 +552,6 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
                     outcome["reported"] = True
 
                 win.after(0, report_lock)
-                win.after(0, win.destroy)
                 return
 
             lock_acquired = True
@@ -658,7 +665,7 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
         finally:
             if lock_acquired:
                 _release_install_lock()
-            win.after(0, win.destroy)
+            win.after(0, lambda: _destroy_progress_window(win, progress))
 
     threading.Thread(target=_recovery_thread, daemon=True).start()
     win.mainloop()
@@ -855,6 +862,7 @@ def _ensure_dependencies_before_startup():
                 "зависимости и CPU PyTorch из PyPI и официального индекса PyTorch?\n\n"
                 "Потребуется интернет, несколько гигабайт и дополнительное место для копии. "
                 "Некоторые пакеты могут собираться из исходников и запускать код сборки; их build-зависимости не закреплены хэшами. "
+                "Для TTS 0.22.0 в Windows используется проверенный официальный Python-код и NumPy-вариант вместо Cython, без компилятора C++. "
                 "Модель XTTS будет предложена отдельно; согласие с её лицензией обязательно.",
                 parent=root_temp,
             )

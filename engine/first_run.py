@@ -24,7 +24,7 @@ def is_empty_target(target=TARGET):
     return not path.exists() or (path.is_dir() and not any(path.iterdir()))
 
 
-def _requirements_without_torch(path):
+def _requirements_without_torch(path, *, windows_tts=False):
     """Reject arbitrary pip options, URLs and unpinned requirements."""
     lines = []
     family = {"torch", "torchaudio", "torchvision"}
@@ -45,8 +45,13 @@ def _requirements_without_torch(path):
             expected = {"torch": "2.2.2", "torchaudio": "2.2.2", "torchvision": "0.17.2"}
             if match.group(2) != expected[name] or ";" in line:
                 raise ValueError(f"Несовместимая фиксация {name}: {line}")
+        elif name == "tts" and windows_tts:
+            if match.group(2) != "0.22.0" or ";" in line:
+                raise ValueError(f"Несовместимая фиксация TTS: {line}")
         else:
             lines.append(line)
+    if windows_tts and "tts" not in seen:
+        raise ValueError("В requirements.txt отсутствует TTS==0.22.0")
     if not family.issubset(seen):
         raise ValueError("В requirements.txt отсутствует зафиксированное семейство PyTorch")
     return lines
@@ -98,6 +103,8 @@ assert torchvision.__version__.split('+')[0] == '0.17.2'
 assert not torch.version.cuda
 assert torch.tensor([1.0, 2.0]).sum().item() == 3.0
 from TTS.api import TTS
+from TTS.tts.models.xtts import Xtts
+from TTS.tts.utils.helpers import maximum_path
 import soundfile, pygame, customtkinter, pkg_resources
 from num2words import num2words
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -116,13 +123,18 @@ print('FIRST_RUN_OK')
         raise RuntimeError(f"Проверка базовых зависимостей не прошла: {detail}")
 
 
+def _needs_windows_tts():
+    return sys.platform == "win32"
+
+
 def install_first_environment(progress_cb=None, *, _lock_held=False):
     """Caller must obtain explicit user permission before calling this function."""
     with installation("first installation", already_held=_lock_held):
         EnvironmentTransaction(TARGET).recover()
         if not is_empty_target(TARGET):
             raise RuntimeError("Первичная установка разрешена только в пустое окружение")
-        lines = _requirements_without_torch(REQUIREMENTS)
+        windows_tts = _needs_windows_tts()
+        lines = _requirements_without_torch(REQUIREMENTS, windows_tts=windows_tts)
 
         def build(stage):
             if progress_cb:
@@ -143,6 +155,14 @@ def install_first_environment(progress_cb=None, *, _lock_held=False):
                     ],
                     progress_cb,
                 )
+                if windows_tts:
+                    from engine.tts_windows_wheel import prepare_wheel
+
+                    wheel = prepare_wheel(temp, ROOT / "python" / ".downloads", progress_cb)
+                    _run_pip(
+                        ["install", "--no-index", "--no-deps", "--target", stage, str(wheel)],
+                        progress_cb,
+                    )
                 _run_pip(
                     [
                         "install",

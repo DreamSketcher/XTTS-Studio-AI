@@ -1,0 +1,34 @@
+name: Windows real first installation
+on:
+  push:
+    branches: ['**']
+    paths:
+      - engine/first_run.py
+      - engine/tts_windows_wheel.py
+      - engine/resumable_download.py
+      - requirements.txt
+      - tools/ci_first_run_windows.py
+      - .github/workflows/windows-first-install.yml
+  workflow_dispatch:
+jobs:
+  first-install:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build and verify real staged environment
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Get-Location).Path
+          python tools/ci_first_run_windows.py *> first-run-output.txt
+          $code = $LASTEXITCODE
+          $output = Get-Content first-run-output.txt -Tail 120 | Out-String
+          Write-Host $output
+          if ($code -ne 0) {
+            $encoded = $output.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$encoded"
+            exit $code
+          }

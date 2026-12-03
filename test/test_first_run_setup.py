@@ -14,6 +14,7 @@ def setup(tmp_path, monkeypatch):
         "numpy==1.26.4\ntorch==2.2.2\ntorchaudio==2.2.2\ntorchvision==0.17.2\n",
         encoding="utf-8",
     )
+    monkeypatch.setattr(first_run, "_needs_windows_tts", lambda: False)
     monkeypatch.setattr(first_run, "TARGET", target)
     monkeypatch.setattr(first_run, "REQUIREMENTS", requirements)
     monkeypatch.setattr("engine.install_lock.INSTALL_LOCK", InstallLock(str(tmp_path / "lock")))
@@ -276,3 +277,38 @@ def test_unreported_first_install_failure_is_visible(tmp_path, monkeypatch):
         guard()
     assert "Базовое окружение не установлено" in messages[0]
     assert "logs/" in messages[0]
+
+
+def test_windows_first_run_uses_tts_wheel_not_sdist(setup, monkeypatch, tmp_path):
+    from engine import tts_windows_wheel
+
+    target, requirements = setup
+    requirements.write_text(requirements.read_text() + "TTS==0.22.0\n")
+    monkeypatch.setattr(first_run, "_needs_windows_tts", lambda: True)
+    captured = []
+
+    def pip(args, callback):
+        captured.append(args)
+        if "-r" in args:
+            text = Path(args[args.index("-r") + 1]).read_text(encoding="utf-8")
+            assert "TTS==0.22.0" not in text
+
+    monkeypatch.setattr(first_run, "_run_pip", pip)
+    monkeypatch.setattr(first_run, "_verify_target", lambda *args: None)
+    monkeypatch.setattr(
+        tts_windows_wheel, "prepare_wheel", lambda *args: tmp_path / "TTS-0.22.0-py3-none-any.whl"
+    )
+    assert first_run.install_first_environment()
+    assert len(captured) == 3
+    assert captured[1][-1].endswith("TTS-0.22.0-py3-none-any.whl")
+    assert "--no-index" in captured[1] and "--no-deps" in captured[1]
+    assert target.exists()
+
+
+def test_windows_tts_pin_must_be_exact(setup):
+    _, requirements = setup
+    with pytest.raises(ValueError, match="отсутствует TTS"):
+        first_run._requirements_without_torch(requirements, windows_tts=True)
+    requirements.write_text(requirements.read_text() + "TTS==0.24.3\n")
+    with pytest.raises(ValueError, match="фиксация TTS"):
+        first_run._requirements_without_torch(requirements, windows_tts=True)
