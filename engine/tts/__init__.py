@@ -265,6 +265,10 @@ def run_tts(
 
         validate_rvc_selection(quality_params, path("models", "rvc"))
         validate_rvc_runtime(quality_params)
+        if quality_params and quality_params.get("rvc_enable"):
+            from engine import rvc_assets
+
+            rvc_assets.require_assets(rvc_assets.package_dir())
         tts = get_tts()
 
         # =========================

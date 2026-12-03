@@ -172,3 +172,40 @@ def test_restart_install_is_scheduled_only_if_settings_save_succeeds(monkeypatch
     assert rvc_install_prompt.request_rvc_install_restart(object())
     restart.assert_called_once()
     assert save.call_args.args[0] == {"other": 12, "install_rvc_on_startup": True}
+
+
+def test_tts_rejects_unverified_rvc_assets_before_loading_xtts(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    model = tmp_path / "models" / "rvc" / "voice.pth"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"model")
+    script = r"""
+import sys, types, os
+sys.modules['torch'] = types.ModuleType('torch')
+import engine.tts as tts
+import engine.rvc_pipeline as pipeline
+import engine.rvc_assets as assets
+pipeline.importlib.util.find_spec = lambda name: object()
+assets.package_dir = lambda: sys.argv[1]
+tts.path = lambda *parts: os.path.join(sys.argv[1], *parts)
+tts.get_tts = lambda: (_ for _ in ()).throw(AssertionError('model should not load'))
+try:
+    tts.run_tts('hello', 'unused.wav', quality_params={'rvc_enable': True, 'rvc_model': 'voice'})
+except RuntimeError as error:
+    assert 'Вспомогательные файлы RVC' in str(error), str(error)
+else:
+    raise AssertionError('missing assets were accepted')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        env=dict(os.environ, PYTHONUTF8="1"),
+    )
+    assert result.returncode == 0, result.stderr
