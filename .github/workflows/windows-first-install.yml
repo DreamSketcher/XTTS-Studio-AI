@@ -4,6 +4,8 @@ on:
     branches: ['**']
     paths:
       - engine/first_run.py
+      - engine/windows_vc_runtime.py
+      - test/test_windows_vc_runtime.py
       - engine/tts_windows_wheel.py
       - engine/resumable_download.py
       - requirements.txt

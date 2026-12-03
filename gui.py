@@ -858,6 +858,43 @@ def _ensure_dependencies_before_startup():
     except Exception as e:
         _startup_dependency_failure(f"Не удалось загрузить проверку зависимостей: {e}")
 
+    # Check before downloading gigabytes or trying to repair an existing torch.
+    # Installing a system-wide redistributable is a separate, user-approved action.
+    if sys.platform == "win32":
+        from engine.windows_vc_runtime import OFFICIAL_URL, missing_runtime, runtime_explanation
+
+        try:
+            missing = missing_runtime(SITE_PACKAGES)
+        except OSError as exc:
+            _startup_dependency_failure(f"Не удалось проверить библиотеки Visual C++: {exc}")
+        if missing:
+            import tkinter as tk
+            from tkinter import messagebox
+            import webbrowser
+
+            root_temp = tk.Tk()
+            root_temp.withdraw()
+            try:
+                open_download = messagebox.askyesno(
+                    "XTTS Studio — требуется Visual C++ Runtime",
+                    runtime_explanation(missing)
+                    + "\n\nОткрыть официальный сайт загрузки Microsoft?",
+                    parent=root_temp,
+                )
+            finally:
+                root_temp.destroy()
+            if open_download:
+                try:
+                    if not webbrowser.open(OFFICIAL_URL):
+                        _startup_dependency_failure(
+                            "Не удалось открыть браузер. " + runtime_explanation(missing)
+                        )
+                except Exception:
+                    _startup_dependency_failure(
+                        "Не удалось открыть браузер. " + runtime_explanation(missing)
+                    )
+            sys.exit(1)
+
     # A completely empty target needs the whole pinned dependency graph, not
     # the legacy recovery path which installs individual modules with --no-deps.
     from engine.first_run import is_empty_target

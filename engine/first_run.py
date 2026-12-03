@@ -125,7 +125,11 @@ print('FIRST_RUN_OK')
     )
     if result.returncode or "FIRST_RUN_OK" not in result.stdout.splitlines():
         detail = (result.stderr or result.stdout or f"код {result.returncode}").strip()[-2000:]
-        raise RuntimeError(f"Проверка базовых зависимостей не прошла: {detail}")
+        from engine.windows_vc_runtime import torch_dll_hint
+
+        raise RuntimeError(
+            f"Проверка базовых зависимостей не прошла: {detail}{torch_dll_hint(detail)}"
+        )
 
 
 def _needs_windows_tts():
@@ -139,6 +143,12 @@ def install_first_environment(progress_cb=None, *, _lock_held=False):
         if not is_empty_target(TARGET):
             raise RuntimeError("Первичная установка разрешена только в пустое окружение")
         windows_tts = _needs_windows_tts()
+        if sys.platform == "win32":
+            from engine.windows_vc_runtime import missing_runtime, runtime_explanation
+
+            missing = missing_runtime(TARGET)
+            if missing:
+                raise RuntimeError(runtime_explanation(missing))
         lines = _requirements_without_torch(REQUIREMENTS, windows_tts=windows_tts)
 
         def build(stage):

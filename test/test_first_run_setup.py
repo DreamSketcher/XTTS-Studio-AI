@@ -312,3 +312,41 @@ def test_windows_tts_pin_must_be_exact(setup):
     requirements.write_text(requirements.read_text() + "TTS==0.24.3\n")
     with pytest.raises(ValueError, match="фиксация TTS"):
         first_run._requirements_without_torch(requirements, windows_tts=True)
+
+
+@pytest.mark.parametrize("consent", [True, False])
+def test_missing_vc_runtime_stops_before_pip_and_requires_consent(tmp_path, monkeypatch, consent):
+    import sys
+    import types
+    import webbrowser
+    from engine import windows_vc_runtime
+
+    ask_calls, opened = [], []
+
+    def ask(*args, **kwargs):
+        ask_calls.append(args)
+        return consent
+
+    guard, installs = _startup_function(tmp_path / "site", ask, monkeypatch)
+    guard.__globals__["sys"] = types.SimpleNamespace(platform="win32", exit=sys.exit, path=[])
+    monkeypatch.setattr(windows_vc_runtime, "missing_runtime", lambda target: ["msvcp140.dll"])
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
+    with pytest.raises(SystemExit) as exc:
+        guard()
+    assert exc.value.code == 1 and not installs
+    assert len(ask_calls) == 1 and "msvcp140.dll" in ask_calls[0][1]
+    assert opened == ([windows_vc_runtime.OFFICIAL_URL] if consent else [])
+
+
+def test_direct_windows_install_fails_before_pip_if_vc_runtime_missing(setup, monkeypatch):
+    import types
+    from engine import windows_vc_runtime
+
+    target, _ = setup
+    monkeypatch.setattr(first_run, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(windows_vc_runtime, "missing_runtime", lambda path: ["msvcp140.dll"])
+    monkeypatch.setattr(first_run, "_run_pip", lambda *args: pytest.fail("pip must not start"))
+    with pytest.raises(RuntimeError, match="msvcp140.dll") as exc:
+        first_run.install_first_environment()
+    assert windows_vc_runtime.OFFICIAL_URL in str(exc.value)
+    assert not target.exists()
