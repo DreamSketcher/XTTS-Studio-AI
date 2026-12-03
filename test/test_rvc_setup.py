@@ -214,3 +214,19 @@ def test_bad_or_unsupported_fairseq_wheel_never_reaches_install(tmp_path, monkey
     assert list(tmp_path.iterdir()) == []
     with pytest.raises(RuntimeError, match="нет проверенной|Нет проверенной"):
         rvc._download_fairseq_wheel("3.13", str(tmp_path))
+
+
+def test_rvc_wheel_download_is_pinned_to_expected_bytes(tmp_path, monkeypatch):
+    import hashlib
+    import io
+
+    data = b"rvc-wheel"
+    monkeypatch.setattr(rvc.urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(data))
+    wheel = rvc._download_verified_wheel(
+        rvc._RVC_WHEEL_URL, rvc._RVC_WHEEL, hashlib.sha256(data).hexdigest(), str(tmp_path)
+    )
+    assert Path(wheel).read_bytes() == data
+    Path(wheel).write_bytes(b"wrong")
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        rvc._download_verified_wheel(rvc._RVC_WHEEL_URL, rvc._RVC_WHEEL, "0" * 64, str(tmp_path))
+    assert Path(wheel).read_bytes() == b"wrong"

@@ -37,11 +37,16 @@ _FAIRSEQ_WHEELS = {
 }
 
 
-def _download_fairseq_wheel(py_ver, cache_dir, progress_cb=None):
+_RVC_WHEEL = "rvc_python-0.1.5-py3-none-any.whl"
+_RVC_WHEEL_URL = (
+    "https://files.pythonhosted.org/packages/ab/3f/51045f6ea89ceda7026b89c1cfcac8f0128b1de00bfeb98ff29fba1def33/"
+    + _RVC_WHEEL
+)
+_RVC_WHEEL_SHA256 = "d2dfd7e20e32062952382b0846979f5cde5f319266dee0599136349f5b521ab0"
+
+
+def _download_verified_wheel(url, name, expected, cache_dir, progress_cb=None):
     """Download and verify the pinned wheel before pip is allowed to read it."""
-    if py_ver not in _FAIRSEQ_WHEELS:
-        raise RuntimeError(f"Нет проверенной Windows-сборки fairseq для Python {py_ver}")
-    name, expected = _FAIRSEQ_WHEELS[py_ver]
     os.makedirs(cache_dir, exist_ok=True)
     destination = os.path.join(cache_dir, name)
 
@@ -57,19 +62,17 @@ def _download_fairseq_wheel(py_ver, cache_dir, progress_cb=None):
 
     if valid(destination):
         return destination
-    fd, temp = tempfile.mkstemp(prefix="fairseq-", suffix=".part", dir=cache_dir)
+    fd, temp = tempfile.mkstemp(prefix="verified-wheel-", suffix=".part", dir=cache_dir)
     try:
         if progress_cb:
-            progress_cb("Скачиваю закреплённый fairseq wheel и проверяю SHA-256...")
-        request = urllib.request.Request(
-            _FAIRSEQ_RELEASE + name, headers={"User-Agent": "XTTS-Studio-AI"}
-        )
+            progress_cb(f"Скачиваю {name} и проверяю SHA-256...")
+        request = urllib.request.Request(url, headers={"User-Agent": "XTTS-Studio-AI"})
         with os.fdopen(fd, "wb") as output:
             fd = None
             with urllib.request.urlopen(request, timeout=60) as response:
                 shutil.copyfileobj(response, output, length=1024 * 1024)
         if not valid(temp):
-            raise RuntimeError("SHA-256 Windows wheel fairseq не совпадает")
+            raise RuntimeError(f"SHA-256 wheel {name} не совпадает")
         os.replace(temp, destination)
         return destination
     finally:
@@ -77,6 +80,13 @@ def _download_fairseq_wheel(py_ver, cache_dir, progress_cb=None):
             os.close(fd)
         if os.path.exists(temp):
             os.remove(temp)
+
+
+def _download_fairseq_wheel(py_ver, cache_dir, progress_cb=None):
+    if py_ver not in _FAIRSEQ_WHEELS:
+        raise RuntimeError(f"Нет проверенной Windows-сборки fairseq для Python {py_ver}")
+    name, expected = _FAIRSEQ_WHEELS[py_ver]
+    return _download_verified_wheel(_FAIRSEQ_RELEASE + name, name, expected, cache_dir, progress_cb)
 
 
 def _build_rvc_constraints(frozen_reqs: dict, site_packages: str) -> list:
@@ -502,12 +512,15 @@ def _install_rvc(progress_cb=None, site_packages=None) -> dict:
     # numpy<=1.23.5 — вероятно, всплывут и другие, если появятся новые
     # версии rvc-python с новыми пинами).
     emit("Устанавливаю rvc-python (--no-deps, зависимости разберём отдельно)...")
+    rvc_wheel = _download_verified_wheel(
+        _RVC_WHEEL_URL, _RVC_WHEEL, _RVC_WHEEL_SHA256, PORTABLE_CACHE_DIR, progress_cb
+    )
     cmd_rvc = [
         PYTHON_EXE,
         "-m",
         "pip",
         "install",
-        "rvc-python==0.1.5",
+        rvc_wheel,
         "--target",
         site_packages,
         "--upgrade",
