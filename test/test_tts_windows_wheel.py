@@ -75,3 +75,46 @@ def test_prepared_wheel_installs_with_real_pip(tmp_path):
     _run_pip(["install", "--no-index", "--no-deps", "--target", str(target), str(wheel)], None)
     code = "import sys;sys.path.insert(0,sys.argv[1]);import TTS.api;import importlib.metadata;assert importlib.metadata.version('TTS')=='0.22.0'"
     subprocess.run([sys.executable, "-I", "-S", "-c", code, str(target)], check=True)
+
+
+def test_repair_installs_in_staged_environment_and_verifies(tmp_path, monkeypatch):
+    from engine.install_lock import InstallLock
+
+    target = tmp_path / "site"
+    target.mkdir()
+    (target / "keep.txt").write_text("retained")
+    source = tmp_path / "source.whl"
+    digest = _wheel(source)
+    wheel = windows_wheel.adapt_wheel(source, tmp_path / "TTS-0.22.0-py3-none-any.whl", digest)
+    monkeypatch.setattr("engine.install_lock.INSTALL_LOCK", InstallLock(str(tmp_path / "lock")))
+    monkeypatch.setattr(windows_wheel, "prepare_wheel", lambda *args: wheel)
+    checks = []
+    monkeypatch.setattr(
+        windows_wheel, "verify_tts_target", lambda path, result: checks.append(Path(path))
+    )
+    assert windows_wheel.install_windows_tts(str(target))
+    assert len(checks) == 2 and checks[0] != target and checks[1] == target
+    assert (target / "TTS/api.py").is_file()
+    assert (target / "keep.txt").read_text() == "retained"
+
+
+def test_failed_tts_repair_rolls_back(tmp_path, monkeypatch):
+    from engine.install_lock import InstallLock
+
+    target = tmp_path / "site"
+    target.mkdir()
+    (target / "keep.txt").write_text("original")
+    source = tmp_path / "source.whl"
+    digest = _wheel(source)
+    wheel = windows_wheel.adapt_wheel(source, tmp_path / "TTS-0.22.0-py3-none-any.whl", digest)
+    monkeypatch.setattr("engine.install_lock.INSTALL_LOCK", InstallLock(str(tmp_path / "lock")))
+    monkeypatch.setattr(windows_wheel, "prepare_wheel", lambda *args: wheel)
+    monkeypatch.setattr(
+        windows_wheel,
+        "verify_tts_target",
+        lambda *args: (_ for _ in ()).throw(RuntimeError("bad import")),
+    )
+    with pytest.raises(RuntimeError, match="bad import"):
+        windows_wheel.install_windows_tts(str(target))
+    assert (target / "keep.txt").read_text() == "original"
+    assert not (target / "TTS").exists()

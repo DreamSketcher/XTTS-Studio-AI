@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """engine/gui/env_settings.py — управление окружением, CUDA-ускорением, диагностикой, библиотеками и обновлениями (GUI-обвязка)
-(переименовано из updates.py для устранения путаницы, так как файл теперь охватывает полные системные настройки)."""
+(переименовано из updates.py для устранения путаницы, так как файл теперь охватывает полные системные настройки).
+"""
+
 import os
+import sys
 import re
 import json
 import threading
@@ -753,6 +756,12 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                         )
                     elif pkg_key == "rvc_python":
                         env_setup.install_rvc(progress_cb=progress_cb, _lock_held=True)
+                    elif pkg_key == "tts" and sys.platform == "win32":
+                        from engine.tts_windows_wheel import install_windows_tts
+
+                        if pip_spec.strip().lower() != "tts==0.22.0":
+                            raise RuntimeError(f"Неизвестная версия TTS: {pip_spec}")
+                        install_windows_tts(env_setup.SITE_PACKAGES, progress_cb, _lock_held=True)
                     else:
                         cmd = [
                             env_setup.PYTHON_EXE,

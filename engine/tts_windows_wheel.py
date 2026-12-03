@@ -110,3 +110,60 @@ def prepare_wheel(temp_dir, cache_dir, progress_cb=None):
     if progress_cb:
         progress_cb("Проверенный TTS: подготовка совместимого Python-wheel без компилятора C++...")
     return adapt_wheel(archive, Path(temp_dir) / "TTS-0.22.0-py3-none-any.whl")
+
+
+def verify_tts_target(target, _result):
+    """Check the repaired TTS imports from this target in an isolated process."""
+    import subprocess
+    import sys
+
+    probe = r"""import importlib.metadata, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import TTS.api
+from TTS.tts.models.xtts import Xtts
+from TTS.tts.utils.helpers import maximum_path
+assert importlib.metadata.version("TTS") == "0.22.0"
+assert pathlib.Path(TTS.api.__file__).resolve().is_relative_to(pathlib.Path(sys.argv[1]).resolve())
+print("TTS_REPAIR_OK")
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", probe, str(target)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=180,
+    )
+    if result.returncode or "TTS_REPAIR_OK" not in result.stdout.splitlines():
+        detail = (result.stderr or result.stdout or f"код {result.returncode}").strip()[-2000:]
+        raise RuntimeError(f"Проверка TTS после восстановления не прошла: {detail}")
+
+
+def install_windows_tts(target, progress_cb=None, *, _lock_held=False):
+    """Reinstall the pinned wheel in a staged copy; the caller obtains consent."""
+    import tempfile
+
+    from engine.first_run import ROOT, _run_pip
+    from engine.install_lock import installation
+    from engine.staged_install import staged_install
+
+    with installation("TTS repair", already_held=_lock_held):
+
+        def build(stage):
+            with tempfile.TemporaryDirectory(prefix="xtts-tts-wheel-") as temp:
+                wheel = prepare_wheel(temp, ROOT / "python" / ".downloads", progress_cb)
+                _run_pip(
+                    [
+                        "install",
+                        "--no-index",
+                        "--no-deps",
+                        "--upgrade",
+                        "--target",
+                        stage,
+                        str(wheel),
+                    ],
+                    progress_cb,
+                )
+            return True
+
+        return staged_install(target, build, verify_tts_target, progress_cb)

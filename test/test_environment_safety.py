@@ -308,3 +308,29 @@ def test_failed_pip_in_stage_does_not_modify_existing_environment(monkeypatch, t
         ts.install_torch(variant="cpu")
     assert (site / "keep").read_text() == "safe"
     assert not list(tmp_path.glob(".xtts-torch-stage-*"))
+
+
+def test_windows_tts_recovery_uses_safe_staged_installer(monkeypatch, tmp_path):
+    from engine import tts_windows_wheel
+
+    cache = {"deleted_files": [{"package": "TTS==0.22.0"}]}
+    saved, calls = [], []
+    monkeypatch.setattr(diagnostics, "PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(diagnostics, "SITE_PACKAGES", str(tmp_path / "site"))
+    monkeypatch.setattr(diagnostics, "_windows_tts_repair_enabled", lambda: True)
+    monkeypatch.setattr(diagnostics, "_clean_dataclasses_backport", lambda: [])
+    monkeypatch.setattr(diagnostics, "load_safe_files_cache", lambda: cache)
+    monkeypatch.setattr(
+        diagnostics, "save_safe_files_cache", lambda value: saved.append(value.copy())
+    )
+    monkeypatch.setattr(diagnostics, "clear_diagnostics_cache", lambda: None)
+    monkeypatch.setattr(diagnostics, "parse_requirements_txt", lambda: {"tts": "TTS==0.22.0"})
+    monkeypatch.setattr(diagnostics, "run_full_diagnostics", lambda **kwargs: {"tts": "missing"})
+    monkeypatch.setattr(
+        tts_windows_wheel,
+        "install_windows_tts",
+        lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+    assert diagnostics.run_error_recovery() == ["TTS==0.22.0"]
+    assert calls[0][0][0] == diagnostics.SITE_PACKAGES and calls[0][1]["_lock_held"]
+    assert saved[-1]["deleted_files"] == []

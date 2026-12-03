@@ -2,6 +2,7 @@
 """
 engine/env_core/diagnostics.py — диагностика, сканирование мусора, карантин и автовосстановление пакетов с кэшированием результатов.
 """
+
 import os
 import sys
 import json
@@ -1332,6 +1333,10 @@ def _torchvision_error_is_av_related(err_text) -> bool:
     return False
 
 
+def _windows_tts_repair_enabled():
+    return sys.platform == "win32"
+
+
 def run_error_recovery(progress_cb=None, *, _lock_held=False) -> list:
     from engine.install_lock import installation
     from engine.install_transaction import EnvironmentTransaction
@@ -1566,6 +1571,21 @@ def _run_error_recovery(progress_cb=None) -> list:
                 f"(устаревшая запись в кэше удалений)."
             )
             resolved_ids.update(id(f) for f in files)
+            continue
+
+        if key == "tts" and _windows_tts_repair_enabled():
+            if pkg.strip().lower() != "tts==0.22.0":
+                emit(f"❌ Неизвестная версия TTS для безопасного восстановления: {pkg}")
+                continue
+            try:
+                from engine.tts_windows_wheel import install_windows_tts
+
+                install_windows_tts(SITE_PACKAGES, progress_cb=emit, _lock_held=True)
+                emit("✅ TTS 0.22.0 восстановлен без компилятора и проверен.")
+                restored.append(pkg)
+                resolved_ids.update(id(f) for f in files)
+            except Exception as exc:
+                emit(f"❌ Не удалось восстановить TTS: {exc}")
             continue
 
         emit(f"Восстанавливаю пакет {pkg} через pip...")

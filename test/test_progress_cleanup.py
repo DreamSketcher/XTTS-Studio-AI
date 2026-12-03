@@ -74,3 +74,41 @@ def test_stdio_handles_non_encodable_progress_text():
     print("Установка 🛠", file=output)
     output.flush()
     assert b"\\u" in output.buffer.getvalue()
+
+
+def test_real_ttk_timer_is_cancelled_before_destroy_on_windows():
+    import os
+    import pytest
+
+    if os.name != "nt":
+        pytest.skip("requires Windows Tk desktop")
+    import tkinter as tk
+    from tkinter import ttk
+
+    tree = ast.parse(Path("gui.py").read_text(encoding="utf-8"))
+    function = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_destroy_progress_window"
+    )
+    namespace = {}
+    exec(
+        compile(
+            ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])),
+            "gui.py",
+            "exec",
+        ),
+        namespace,
+    )
+    root = tk.Tk()
+    bar = ttk.Progressbar(root, mode="indeterminate")
+    bar.pack()
+    bar.start(10)
+    assert root.tk.call("after", "info")
+
+    class TrackingRoot:
+        def destroy(self):
+            assert not root.tk.call("after", "info")
+            root.destroy()
+
+    namespace[function.name](TrackingRoot(), bar)

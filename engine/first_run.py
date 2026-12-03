@@ -104,7 +104,12 @@ assert not torch.version.cuda
 assert torch.tensor([1.0, 2.0]).sum().item() == 3.0
 from TTS.api import TTS
 from TTS.tts.models.xtts import Xtts
-from TTS.tts.utils.helpers import maximum_path
+from TTS.tts.utils.helpers import CYTHON, maximum_path
+if sys.platform == 'win32':
+    assert not CYTHON, 'Windows TTS wheel unexpectedly contains a native alignment extension'
+    values = torch.zeros((1, 2, 3))
+    alignment = maximum_path(values, torch.ones_like(values))
+    assert alignment.shape == values.shape and alignment.sum().item() == 3
 import soundfile, pygame, customtkinter, pkg_resources
 from num2words import num2words
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
