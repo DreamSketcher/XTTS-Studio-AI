@@ -56,11 +56,14 @@ with tempfile.TemporaryDirectory(prefix="xtts-model-ci-", dir=Path.cwd()) as dir
     xe._download_one(entry, 0, report, None, 1, 1)
     assert model.exists() and not os.path.exists(str(model) + ".part")
 
-    def open_other_files(url, *args, **kwargs):
+    def open_other_files(url, offset=0, timeout=30):
         if url.endswith("/model.pth"):
             raise AssertionError("verified model must not be downloaded twice")
-        return original_open(url, *args, **kwargs)
+        print("Opening", url, "offset", offset, flush=True)
+        return original_open(url, offset=offset, timeout=12)
 
+    # CI surfaces a slow/unreachable mirror promptly; production keeps retries.
+    xe._MAX_RETRIES = 1
     xe._open_url = open_other_files
     result = xe.download_engine(progress_cb=report)
     assert result["ok"], result
