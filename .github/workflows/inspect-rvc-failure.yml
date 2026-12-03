@@ -4,16 +4,14 @@ on:
     paths: ['.github/workflows/inspect-rvc-failure.yml']
   workflow_dispatch:
 permissions:
-  actions: read
   contents: read
 jobs:
   inspect:
     runs-on: ubuntu-latest
     steps:
-      - name: Extract failure text
+      - name: Verify published fairseq wheels
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh api repos/DreamSketcher/XTTS-Studio-AI/actions/runs/47220389573/logs > logs.zip 2>err.txt; then echo "::error::FETCH: $(cat err.txt)"; exit 1; fi
-          python3 -c "import zipfile,base64; z=zipfile.ZipFile('logs.zip'); names=z.namelist(); data=z.read(next(x for x in names if x.endswith('0_real-rvc.txt'))).decode('utf-8','replace'); i=data.rfind('Traceback (most recent call last)'); print('::error::DATA64:'+base64.b64encode(data[i:i+1800].encode()).decode()); print('::error::NAMES64:'+base64.b64encode(str(names).encode()).decode())"
-          exit 1
+          gh release download v0.12.2.2024Feb07 -R gdiaz384/fairseq -p 'fairseq-0.12.*-cp31*-win_amd64.whl' -D wheels
+          for f in wheels/*.whl; do echo "::warning::WHEEL $(basename "$f") $(sha256sum "$f")"; done
