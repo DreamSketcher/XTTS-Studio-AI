@@ -85,18 +85,20 @@ def child():
 
     gui.xtts_engine.download_engine = fake_download
     print("CHILD: creating progress", flush=True)
-    gui._run_download(root, on_closed=root.quit)
-    print("CHILD: progress created", flush=True)
-    top = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
+    for attempt in range(5):
+        gui._run_download(root, on_closed=root.quit)
+        print(f"CHILD: progress created {attempt}", flush=True)
+        top = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
 
-    def close():
-        root.tk.call("eval", top.protocol("WM_DELETE_WINDOW"))
+        def close():
+            root.tk.call("eval", top.protocol("WM_DELETE_WINDOW"))
 
-    root.after(250, close)
-    root.after(5000, root.quit)
-    print("CHILD: mainloop", flush=True)
-    root.mainloop()
-    print("CHILD: mainloop exited", flush=True)
+        root.after(250, close)
+        timeout = root.after(5000, root.quit)
+        print("CHILD: mainloop", flush=True)
+        root.mainloop()
+        root.after_cancel(timeout)
+        print("CHILD: mainloop exited", flush=True)
     root.destroy()
     assert any("продолжение" in v.lower() and "model.pth" in v for v in values), values
     assert any("50%" in v for v in values), values

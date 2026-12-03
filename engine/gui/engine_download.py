@@ -13,6 +13,7 @@
 """
 
 import contextlib
+import queue
 import threading
 import time
 import tkinter as tk
@@ -154,6 +155,25 @@ def offer_engine_download(parent=None, on_installed=None, on_closed=None):
     win.protocol("WM_DELETE_WINDOW", _close)
 
 
+def _download_worker(events, control):
+    """Never retain or release Tk objects in the download worker thread."""
+
+    def cancelled():
+        try:
+            control.checkpoint()
+            return False
+        except InterruptedError:
+            return True
+
+    try:
+        result = xtts_engine.download_engine(
+            progress_cb=lambda event: events.put(("progress", event)), cancelled_cb=cancelled
+        )
+    except Exception as error:
+        result = {"ok": False, "error": str(error), "cancelled": False}
+    events.put(("finished", result))
+
+
 def _run_download(root, on_installed=None, on_closed=None):
     """Окно прогресса загрузки движка."""
     win = tk.Toplevel(root)
@@ -261,10 +281,9 @@ def _run_download(root, on_installed=None, on_closed=None):
     # Скользящая оценка скорости: (timestamp, overall_done)
     samples = []
 
-    from engine.gui.ui_thread_bridge import UIThreadBridge
-
-    bridge = UIThreadBridge(win)
-    bridge.begin()
+    events = queue.SimpleQueue()
+    worker = threading.Thread(target=_download_worker, args=(events, control), daemon=True)
+    result_state = {"result": None}
 
     def _progress(evt: dict):
         overall_done = evt.get("overall_done", 0)
@@ -312,22 +331,18 @@ def _run_download(root, on_installed=None, on_closed=None):
             _fmt_speed(speed),
         )
 
-        def _apply():
-            with contextlib.suppress(Exception):
-                if not pause_state["paused"]:
-                    file_var.set(file_text)
-                pause_btn.config(
-                    state=(
-                        "disabled"
-                        if pause_state["cancelled"]
-                        or (stage == "verify" and not pause_state["paused"])
-                        else "normal"
-                    )
+        with contextlib.suppress(Exception):
+            if not pause_state["paused"]:
+                file_var.set(file_text)
+            pause_btn.config(
+                state=(
+                    "disabled"
+                    if pause_state["cancelled"] or (stage == "verify" and not pause_state["paused"])
+                    else "normal"
                 )
-                overall_var.set(overall_text)
-                bar["value"] = pct
-
-        bridge.post(_apply)
+            )
+            overall_var.set(overall_text)
+            bar["value"] = pct
 
     def _close_quietly():
         with contextlib.suppress(Exception):
@@ -336,8 +351,7 @@ def _run_download(root, on_installed=None, on_closed=None):
             win.destroy()
 
     def _finish(result: dict):
-        worker.join()
-        bridge.destroy()
+        worker.join()  # called only after is_alive() is false
         _close_quietly()
         if result.get("ok"):
             messagebox.showinfo(t("engine_dl_done_title"), t("engine_dl_done_msg"), parent=root)
@@ -356,21 +370,21 @@ def _run_download(root, on_installed=None, on_closed=None):
             with contextlib.suppress(Exception):
                 on_closed()
 
-    def _work():
-        try:
+    def _poll():
+        for _ in range(64):
+            try:
+                kind, payload = events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "progress":
+                _progress(payload)
+            else:
+                result_state["result"] = payload
+        result = result_state["result"]
+        if result is not None and not worker.is_alive():
+            _finish(result)
+        else:
+            win.after(30, _poll)
 
-            def cancelled():
-                try:
-                    control.checkpoint()
-                    return False
-                except InterruptedError:
-                    return True
-
-            result = xtts_engine.download_engine(progress_cb=_progress, cancelled_cb=cancelled)
-        except Exception as e:  # страховка: download_engine не должен кидать наружу
-            result = {"ok": False, "error": str(e), "cancelled": False}
-        bridge.post(_finish, result)
-        bridge.producer_done()
-
-    worker = threading.Thread(target=_work, daemon=True)
     worker.start()
+    win.after(30, _poll)
