@@ -167,11 +167,15 @@ def _windows_child(temp_dir):
         return {"installed": True}
 
     first_run.install_first_environment = successful_install
+    from engine.env_core import rvc_setup
+
+    rvc_setup.install_rvc = successful_install
     fake_env.install_torch = successful_install
     recovery = namespace["_show_startup_recovery_window"]
     install = namespace["_show_startup_install_window"]
     for _ in range(3):
         assert recovery(["base"], initial_install=True)["ok"]
+        assert recovery(["rvc-python"], rvc_install=True)["ok"]
         install("cpu")
         assert scan(diagnosis)["ok"]
 

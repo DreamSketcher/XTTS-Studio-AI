@@ -21,7 +21,10 @@ with tempfile.TemporaryDirectory(prefix="xtts rvc test ", dir=Path.cwd()) as dir
     rvc_setup.PORTABLE_TEMP_DIR = str(root / "temp")
     rvc_setup.PORTABLE_CACHE_DIR = str(root / "pip_cache")
     install_lock.INSTALL_LOCK = InstallLock(str(root / "environment.lock"))
-    progress = lambda line: print(line, flush=True)
+
+    def progress(line):
+        print(line, flush=True)
+
     print("Installing real pinned base environment", flush=True)
     first_run.install_first_environment(progress_cb=progress)
     print("Installing optional RVC into staged environment", flush=True)

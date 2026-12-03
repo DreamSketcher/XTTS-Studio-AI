@@ -711,6 +711,14 @@ class EnvSettingsWindow(ctk.CTkToplevel):
         # По умолчанию скрыт (не упакован)
 
         def start_targeted_install(pkg_key, pip_spec):
+            if pkg_key == "rvc_python":
+                if mb.askyesno(
+                    t("dlg_rvc_runtime_title"), t("dlg_rvc_runtime_install"), parent=self
+                ):
+                    from engine.gui.rvc_install_prompt import request_rvc_install_restart
+
+                    request_rvc_install_restart(self)
+                return
             confirmed = mb.askyesno(
                 t("update_title"),
                 f"Вы действительно хотите исправить и переустановить пакет '{pkg_key}' ({pip_spec})?\n\nОперация займет около минуты.",

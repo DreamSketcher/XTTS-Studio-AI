@@ -110,7 +110,7 @@ class TestRunInferenceViaLib:
 
         monkeypatch.setattr("builtins.__import__", fake_import)
 
-        with pytest.raises(RVCPipelineError, match="не установлена"):
+        with pytest.raises(RVCPipelineError, match="зависимость недоступна"):
             proc.run_inference_via_lib("/tmp/in.wav", "/tmp/out.wav", "test")
 
     def test_success_mocked(self, tmp_path, monkeypatch):

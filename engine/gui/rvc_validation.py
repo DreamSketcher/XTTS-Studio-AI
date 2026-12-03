@@ -5,7 +5,12 @@ import sys
 from tkinter import messagebox
 
 from engine.paths import BASE_DIR
-from engine.rvc_pipeline import RVCSelectionError, validate_rvc_selection
+from engine.rvc_pipeline import (
+    RVCDependencyError,
+    RVCSelectionError,
+    validate_rvc_runtime,
+    validate_rvc_selection,
+)
 from i18n import t
 from engine.diagnostics import emit as diagnostic_emit
 
@@ -14,6 +19,16 @@ def confirm_rvc_selection(params, parent):
     base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else BASE_DIR
     try:
         validate_rvc_selection(params, os.path.join(base, "models", "rvc"))
+        validate_rvc_runtime(params)
+    except RVCDependencyError as exc:
+        diagnostic_emit("RVC runtime unavailable", str(exc), error=exc)
+        if messagebox.askyesno(
+            t("dlg_rvc_runtime_title"), t("dlg_rvc_runtime_install"), parent=parent
+        ):
+            from engine.gui.rvc_install_prompt import request_rvc_install_restart
+
+            request_rvc_install_restart(parent)
+        return False
     except RVCSelectionError as exc:
         diagnostic_emit("RVC preflight rejected", f"reason={exc.reason}", error=exc)
         if exc.reason == "missing":

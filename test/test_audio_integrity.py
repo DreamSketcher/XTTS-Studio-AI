@@ -261,6 +261,7 @@ def test_rvc_error_is_not_silent_or_cached(pipeline, tmp_path, monkeypatch):
         run_inference_via_lib=lambda **_: (_ for _ in ()).throw(ValueError("bad model"))
     )
     monkeypatch.setattr(tts, "get_rvc_processor", lambda: processor)
+    monkeypatch.setattr("engine.rvc_pipeline.validate_rvc_runtime", lambda _: None)
     with pytest.raises(RuntimeError, match="RVC conversion failed"):
         tts.run_tts(
             "Hello world",

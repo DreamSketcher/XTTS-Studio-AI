@@ -1,5 +1,6 @@
 import contextlib
 import hashlib
+import importlib.util
 import json
 import logging
 import os
@@ -260,6 +261,28 @@ def validate_rvc_selection(params, models_dir: str) -> None:
         raise RVCSelectionError("missing", model_path)
 
 
+class RVCDependencyError(RVCPipelineError):
+    """Optional RVC runtime is not available to the running interpreter."""
+
+
+def validate_rvc_runtime(params) -> None:
+    """Cheap module-presence check; actual inference still verifies all imports."""
+    if not (params or {}).get("rvc_enable", False):
+        return
+    try:
+        spec = importlib.util.find_spec("rvc_python")
+    except (ImportError, ValueError, AttributeError) as exc:
+        raise RVCDependencyError(
+            "Не удалось проверить библиотеку rvc-python. Откройте настройки окружения и восстановите RVC."
+        ) from exc
+    diagnostic_emit("RVC runtime lookup", f"python={sys.executable!r}; found={spec is not None}")
+    if spec is None:
+        raise RVCDependencyError(
+            "Библиотека rvc-python не установлена в окружении приложения. "
+            "Установите RVC или отключите RVC-постобработку в настройках качества."
+        )
+
+
 class RVCNotAvailableError(Exception):
     """TASK-006: RVC-окружение недоступно (нет CLI-скрипта / нет bundled Python).
 
@@ -344,7 +367,8 @@ class RVCPostProcessor:
                     from rvc_python.infer import RVCInference
                 except ImportError as e:
                     raise RVCPipelineError(
-                        "библиотека rvc-python не установлена или недоступна"
+                        f"библиотека rvc-python или её зависимость недоступна: {e}. "
+                        "Восстановите RVC в настройках окружения."
                     ) from e
 
                 rvc_engine = RVCInference(device=self.device)

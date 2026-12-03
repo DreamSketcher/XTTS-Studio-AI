@@ -74,3 +74,101 @@ else:
         [sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True, timeout=30
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_missing_rvc_runtime_is_rejected_without_importing_ml(monkeypatch):
+    from engine.rvc_pipeline import RVCDependencyError, validate_rvc_runtime
+
+    seen = []
+    monkeypatch.setattr(
+        "engine.rvc_pipeline.importlib.util.find_spec", lambda name: seen.append(name)
+    )
+    validate_rvc_runtime({"rvc_enable": False})
+    assert seen == []
+    with pytest.raises(RVCDependencyError, match="rvc-python не установлена"):
+        validate_rvc_runtime({"rvc_enable": True})
+    assert seen == ["rvc_python"]
+    monkeypatch.setattr("engine.rvc_pipeline.importlib.util.find_spec", lambda _: object())
+    validate_rvc_runtime({"rvc_enable": True})
+
+
+def test_tts_rejects_missing_rvc_runtime_before_loading_xtts(tmp_path):
+    import subprocess
+    import sys
+    import os
+
+    model = tmp_path / "models" / "rvc" / "voice.pth"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"model")
+    script = r"""
+import sys, types, os
+sys.modules['torch'] = types.ModuleType('torch')
+import engine.tts as tts
+import engine.rvc_pipeline as pipeline
+pipeline.importlib.util.find_spec = lambda name: None
+tts.path = lambda *parts: os.path.join(sys.argv[1], *parts)
+tts.get_tts = lambda: (_ for _ in ()).throw(AssertionError('model should not load'))
+try:
+    tts.run_tts('hello', 'unused.wav', quality_params={'rvc_enable': True, 'rvc_model': 'voice'})
+except RuntimeError as error:
+    assert 'rvc-python не установлена' in str(error), str(error)
+else:
+    raise AssertionError('missing RVC runtime was accepted')
+"""
+    env = dict(os.environ, PYTHONUTF8="1")
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_gui_offers_install_without_queueing(tmp_path, monkeypatch):
+    pytest.importorskip("tkinter")
+    from engine.gui import rvc_validation, rvc_install_prompt
+
+    model = tmp_path / "models" / "rvc" / "voice.pth"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"model")
+    monkeypatch.setattr(rvc_validation, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr("engine.rvc_pipeline.importlib.util.find_spec", lambda _: None)
+    ask = MagicMock(return_value=False)
+    restart = MagicMock()
+    monkeypatch.setattr(rvc_validation.messagebox, "askyesno", ask)
+    monkeypatch.setattr(rvc_install_prompt, "request_rvc_install_restart", restart)
+    assert not rvc_validation.confirm_rvc_selection(
+        {"rvc_enable": True, "rvc_model": "voice"}, object()
+    )
+    ask.assert_called_once()
+    restart.assert_not_called()
+    ask.return_value = True
+    assert not rvc_validation.confirm_rvc_selection(
+        {"rvc_enable": True, "rvc_model": "voice"}, object()
+    )
+    restart.assert_called_once()
+
+
+def test_restart_install_is_scheduled_only_if_settings_save_succeeds(monkeypatch):
+    pytest.importorskip("tkinter")
+    from engine.gui import rvc_install_prompt
+    import engine.updater
+
+    save = MagicMock(return_value=False)
+    error = MagicMock()
+    restart = MagicMock()
+    monkeypatch.setattr(rvc_install_prompt, "load_settings", lambda: {"other": 12})
+    monkeypatch.setattr(rvc_install_prompt, "save_settings", save)
+    monkeypatch.setattr(rvc_install_prompt.messagebox, "showerror", error)
+    monkeypatch.setattr(engine.updater, "restart", restart)
+    assert not rvc_install_prompt.request_rvc_install_restart(object())
+    restart.assert_not_called()
+    error.assert_called_once()
+    save.return_value = True
+    assert rvc_install_prompt.request_rvc_install_restart(object())
+    restart.assert_called_once()
+    assert save.call_args.args[0] == {"other": 12, "install_rvc_on_startup": True}

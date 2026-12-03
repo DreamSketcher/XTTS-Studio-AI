@@ -261,9 +261,10 @@ def run_tts(
     try:
         if cancelled():
             raise _Cancelled()
-        from engine.rvc_pipeline import validate_rvc_selection
+        from engine.rvc_pipeline import validate_rvc_runtime, validate_rvc_selection
 
         validate_rvc_selection(quality_params, path("models", "rvc"))
+        validate_rvc_runtime(quality_params)
         tts = get_tts()
 
         # =========================

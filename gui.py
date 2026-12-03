@@ -240,9 +240,15 @@ def _show_startup_install_window(variant):
     return _with_tk_cleanup(_show_startup_install_window_impl, variant)
 
 
-def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg_install=False):
+def _show_startup_recovery_window(
+    broken_packages, initial_install=False, ffmpeg_install=False, rvc_install=False
+):
     return _with_tk_cleanup(
-        _show_startup_recovery_window_impl, broken_packages, initial_install, ffmpeg_install
+        _show_startup_recovery_window_impl,
+        broken_packages,
+        initial_install,
+        ffmpeg_install,
+        rvc_install,
     )
 
 
@@ -403,7 +409,7 @@ def _destroy_progress_window(win, progress):
 
 
 def _show_startup_recovery_window_impl(
-    broken_packages, initial_install=False, ffmpeg_install=False
+    broken_packages, initial_install=False, ffmpeg_install=False, rvc_install=False
 ):
     """
     Отображает легковесное Tkinter окно автоматического восстановления
@@ -437,12 +443,16 @@ def _show_startup_recovery_window_impl(
     lbl_title = tk.Label(
         win,
         text=(
-            "⬇️ Установка FFmpeg"
-            if ffmpeg_install
+            "⬇️ Установка RVC"
+            if rvc_install
             else (
-                "⬇️ Установка базовых зависимостей"
-                if initial_install
-                else "🛠️ Восстановление библиотек"
+                "⬇️ Установка FFmpeg"
+                if ffmpeg_install
+                else (
+                    "⬇️ Установка базовых зависимостей"
+                    if initial_install
+                    else "🛠️ Восстановление библиотек"
+                )
             )
         ),
         fg="#ffffff",
@@ -590,24 +600,6 @@ def _show_startup_recovery_window_impl(
             def _get_current_install_type():
                 return INSTALL_LOCK.kind
 
-            try:
-                from engine.gui.env_settings import PACKAGE_PIP_SPEC
-            except ImportError:
-                PACKAGE_PIP_SPEC = {
-                    "torch": "torch==2.2.2 torchaudio==2.2.2 torchvision==0.17.2",
-                    "torchaudio": "torchaudio==2.2.2",
-                    "torchvision": "torchvision==0.17.2",
-                    "tts": "TTS==0.22.0",
-                    "numpy": "numpy==1.26.4",
-                    "pygame": "pygame",
-                    "customtkinter": "customtkinter",
-                    "num2words": "num2words",
-                    "llama_cpp": "llama-cpp-python",
-                    "soundfile": "soundfile",
-                    "rvc_python": "rvc-python",
-                    "av": "av==10.0.0",
-                }
-
             # Пытаемся захватить лок установки
             if not _acquire_install_lock("startup_recovery"):
                 # Если не удалось захватить лок — другой процесс восстановления уже идёт
@@ -672,6 +664,36 @@ def _show_startup_recovery_window_impl(
                     ),
                 )
                 return
+
+            if rvc_install:
+                from engine.env_core.rvc_setup import install_rvc
+
+                install_rvc(progress_cb=progress_cb, _lock_held=True)
+                outcome["ok"] = True
+                bridge.post(
+                    lambda: messagebox.showinfo(
+                        i18n.t("update_done_title"), "RVC установлен и проверен."
+                    ),
+                )
+                return
+
+            try:
+                from engine.gui.env_settings import PACKAGE_PIP_SPEC
+            except ImportError:
+                PACKAGE_PIP_SPEC = {
+                    "torch": "torch==2.2.2 torchaudio==2.2.2 torchvision==0.17.2",
+                    "torchaudio": "torchaudio==2.2.2",
+                    "torchvision": "torchvision==0.17.2",
+                    "tts": "TTS==0.22.0",
+                    "numpy": "numpy==1.26.4",
+                    "pygame": "pygame",
+                    "customtkinter": "customtkinter",
+                    "num2words": "num2words",
+                    "llama_cpp": "llama-cpp-python",
+                    "soundfile": "soundfile",
+                    "rvc_python": "rvc-python",
+                    "av": "av==10.0.0",
+                }
 
             # Записываем сломанные пакеты в кэш удалений, чтобы run_error_recovery() знал, что чинить
             cache = env_setup.load_safe_files_cache()
@@ -926,6 +948,13 @@ def _ensure_dependencies_before_startup():
         from engine.settings_store import load_settings, save_settings
 
         st = load_settings()
+        # Explicitly requested optional RVC installation happens before the GUI
+        # imports torch/pygame DLLs, so the staged environment can be promoted.
+        if st.get("install_rvc_on_startup") is True:
+            st["install_rvc_on_startup"] = False
+            if not save_settings(st):
+                _startup_dependency_failure("Не удалось сохранить состояние установки RVC.")
+            _show_startup_recovery_window(["rvc-python"], rvc_install=True)
         # Если затребована безопасная переустановка после рестарта
         auto_variant = st.get("install_variant_on_startup")
         if auto_variant:

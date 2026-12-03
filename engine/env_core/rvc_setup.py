@@ -2,6 +2,7 @@
 """
 engine/env_core/rvc_setup.py — логика установки и проверки rvc-python и fairseq.
 """
+
 import os
 import re
 import sys
@@ -307,13 +308,11 @@ def _install_rvc(progress_cb=None, site_packages=None) -> dict:
     )
     from engine.logging_utils import write_log
 
-    # Импортируем проверку лока установки для защиты кэша
-    try:
-        from engine.gui.env_settings import _can_clear_diagnostics_cache
-    except ImportError:
+    # This runs before the GUI on Windows; importing it could lock native DLLs.
+    from engine.install_lock import INSTALL_LOCK
 
-        def _can_clear_diagnostics_cache():
-            return True
+    def _can_clear_diagnostics_cache():
+        return not INSTALL_LOCK.running
 
     def emit(line):
         write_log(line)

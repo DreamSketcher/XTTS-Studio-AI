@@ -350,3 +350,40 @@ def test_direct_windows_install_fails_before_pip_if_vc_runtime_missing(setup, mo
         first_run.install_first_environment()
     assert windows_vc_runtime.OFFICIAL_URL in str(exc.value)
     assert not target.exists()
+
+
+def test_requested_rvc_install_occurs_at_startup_only_once(tmp_path, monkeypatch):
+    from engine import settings_store
+
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "existing").touch()
+    guard, _ = _startup_function(site, lambda *args, **kwargs: True, monkeypatch)
+    settings = {"install_rvc_on_startup": True}
+    saved = []
+    calls = []
+    monkeypatch.setattr(settings_store, "load_settings", lambda: dict(settings))
+    monkeypatch.setattr(
+        settings_store, "save_settings", lambda value: saved.append(dict(value)) or True
+    )
+    guard.__globals__["_show_startup_recovery_window"] = lambda *a, **kw: calls.append((a, kw)) or {
+        "ok": True
+    }
+    guard()
+    assert saved[0]["install_rvc_on_startup"] is False
+    assert calls == [((["rvc-python"],), {"rvc_install": True})]
+
+
+def test_rvc_install_does_not_start_if_request_cannot_be_cleared(tmp_path, monkeypatch):
+    from engine import settings_store
+
+    site = tmp_path / "site"
+    site.mkdir()
+    guard, _ = _startup_function(site, lambda *args, **kwargs: True, monkeypatch)
+    monkeypatch.setattr(settings_store, "load_settings", lambda: {"install_rvc_on_startup": True})
+    monkeypatch.setattr(settings_store, "save_settings", lambda value: False)
+    calls = []
+    guard.__globals__["_show_startup_recovery_window"] = lambda *a, **kw: calls.append((a, kw))
+    with pytest.raises(SystemExit):
+        guard()
+    assert not calls
