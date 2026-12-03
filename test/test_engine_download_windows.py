@@ -12,16 +12,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.mark.skipif(os.name != "nt", reason="requires Windows Tk desktop")
 def test_model_progress_and_window_close_cancel_on_windows():
-    result = subprocess.run(
-        [sys.executable, "-X", "faulthandler", str(Path(__file__).resolve()), "child"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-        env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"},
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-X", "faulthandler", str(Path(__file__).resolve()), "child"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"},
+        )
+    except subprocess.TimeoutExpired as exc:
+        pytest.fail(f"Child timed out; stdout={exc.stdout!r}; stderr={exc.stderr!r}")
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert "ENGINE_GUI_OK" in result.stdout
     assert "invalid command name" not in result.stderr
@@ -29,6 +32,9 @@ def test_model_progress_and_window_close_cancel_on_windows():
 
 
 def child():
+    import faulthandler
+
+    faulthandler.dump_traceback_later(8, repeat=True)
     import threading
     import time
     import tkinter as tk
@@ -53,6 +59,7 @@ def child():
     tk.Misc.after, tk.StringVar.set = checked_after, checked_set
     messagebox.showinfo = lambda *args, **kwargs: results.append(args)
     messagebox.showerror = lambda *args, **kwargs: results.append(args)
+    print("CHILD: creating root", flush=True)
     root = tk.Tk()
     root.withdraw()
 
@@ -77,7 +84,9 @@ def child():
         raise RuntimeError("cancel was not delivered")
 
     gui.xtts_engine.download_engine = fake_download
+    print("CHILD: creating progress", flush=True)
     gui._run_download(root, on_closed=root.quit)
+    print("CHILD: progress created", flush=True)
     top = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
 
     def close():
@@ -85,7 +94,9 @@ def child():
 
     root.after(250, close)
     root.after(5000, root.quit)
+    print("CHILD: mainloop", flush=True)
     root.mainloop()
+    print("CHILD: mainloop exited", flush=True)
     root.destroy()
     assert any("продолжение" in v.lower() and "model.pth" in v for v in values), values
     assert any("50%" in v for v in values), values
