@@ -210,20 +210,26 @@ try {
     $close = New-Object System.Windows.Forms.Button
     $close.Location = New-Object System.Drawing.Point(430, 150); $close.Size = New-Object System.Drawing.Size(120, 32)
     $close.Text = 'Закрыть'; $form.Controls.Add($close)
-    $state = @{ Phase='starting'; Job=$null; Closing=$false; Success=$false; Error=$null; ErrorShown=$false }
+    $state = @{ Phase='starting'; Job=$null; Closing=$false; Success=$false; Error=$null; ErrorShown=$false; LastJobError=$null }
     $start = {
         Remove-Item -LiteralPath $control -Force -ErrorAction SilentlyContinue
         if ($state.Job) { Remove-Job -Job $state.Job -Force -ErrorAction SilentlyContinue }
-        $state.Phase = 'starting'; $state.Error = $null; $state.ErrorShown = $false
+        $state.Phase = 'starting'; $state.Error = $null; $state.ErrorShown = $false; $state.LastJobError = $null
         $toggle.Text = 'Пауза'; $toggle.Enabled = $false
         $label.Text = 'Подготовка загрузки Python...'
         $state.Job = Start-Job -ScriptBlock $worker -ArgumentList $pythonDir,$runtime,$url,$expected,$expectedSize,$control
     }
     $toggle.Add_Click({
-        if ($state.Phase -eq 'download') {
-            [IO.File]::WriteAllText($control, 'pause')
-            $toggle.Enabled = $false; $label.Text = 'Приостанавливаем загрузку...'
-        } elseif ($state.Phase -in @('paused', 'error')) { & $start }
+        try {
+            if ($state.Phase -eq 'download') {
+                [IO.File]::WriteAllText($control, 'pause')
+                $toggle.Enabled = $false; $label.Text = 'Приостанавливаем загрузку...'
+            } elseif ($state.Phase -in @('paused', 'error')) { & $start }
+        } catch {
+            $state.Error = "Не удалось приостановить или продолжить установку: $($_.Exception.Message)"
+            $state.ErrorShown = $true
+            Show-BootstrapError $state.Error ($_.ToString() + "`n" + $_.ScriptStackTrace)
+        }
     })
     $close.Add_Click({ $form.Close() })
     $form.Add_FormClosing({
@@ -231,9 +237,15 @@ try {
         if ($state.Job -and $state.Job.State -in @('Running', 'NotStarted')) {
             $eventArgs.Cancel = $true
             if ($state.Phase -eq 'download') {
-                $state.Closing = $true
-                [IO.File]::WriteAllText($control, 'pause')
-                $toggle.Enabled = $false; $label.Text = 'Останавливаем загрузку и сохраняем прогресс...'
+                try {
+                    [IO.File]::WriteAllText($control, 'pause')
+                    $state.Closing = $true
+                    $toggle.Enabled = $false; $label.Text = 'Останавливаем загрузку и сохраняем прогресс...'
+                } catch {
+                    $state.Error = "Не удалось остановить загрузку: $($_.Exception.Message)"
+                    $state.ErrorShown = $true
+                    Show-BootstrapError $state.Error ($_.ToString() + "`n" + $_.ScriptStackTrace)
+                }
             } else { $label.Text = 'Дождитесь завершения текущего этапа.' }
         }
     })
@@ -242,7 +254,12 @@ try {
     $timer.Add_Tick({
         try {
         if (-not $state.Job) { return }
-        foreach ($item in @(Receive-Job -Job $state.Job -ErrorAction SilentlyContinue)) {
+        $receiveErrors = @()
+        $items = @(Receive-Job -Job $state.Job -ErrorAction SilentlyContinue -ErrorVariable receiveErrors)
+        if ($receiveErrors.Count) {
+            $state.LastJobError = ($receiveErrors | ForEach-Object { $_.ToString() }) -join "`n"
+        }
+        foreach ($item in $items) {
             if (-not $item.Phase) { continue }
             $state.Phase = $item.Phase; $label.Text = [string]$item.Message
             if ($item.Total -gt 0) {
@@ -263,6 +280,8 @@ try {
                 $state.Phase = 'error'; $label.Text = 'Процесс установки прерван. Можно повторить.'
                 $reason = $state.Job.JobStateInfo.Reason
                 if (-not $reason -and $state.Job.ChildJobs.Count) { $reason = $state.Job.ChildJobs[0].JobStateInfo.Reason }
+                if (-not $reason) { $reason = $state.LastJobError }
+                if (-not $reason) { $reason = 'Процесс не передал дополнительные сведения.' }
                 $state.Error = "Установщик Python неожиданно остановился. Состояние: $($state.Job.State). Причина: $reason"
                 $state.ErrorShown = $true
                 Show-BootstrapError $state.Error ''
