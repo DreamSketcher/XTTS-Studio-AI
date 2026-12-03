@@ -1,0 +1,24 @@
+name: Inspect Windows RVC installation logs
+on:
+  push:
+    paths: ['.github/workflows/inspect-rvc-failure.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read previous Windows run failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/DreamSketcher/XTTS-Studio-AI/actions/runs/47220389573/logs > logs.zip
+          unzip -q logs.zip -d logs
+          find logs -type f -name '*.txt' -print
+          file=$(find logs -type f -name '*.txt' | head -1)
+          tail -35 "$file"
+          message=$(tail -35 "$file" | sed -e 's/%/%25/g' | tr '\n' ' ' | tail -c 3000)
+          echo "::error::$message"
+          exit 1
