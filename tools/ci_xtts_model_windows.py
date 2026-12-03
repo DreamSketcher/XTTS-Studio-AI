@@ -46,6 +46,7 @@ with tempfile.TemporaryDirectory(prefix="xtts-model-ci-", dir=Path.cwd()) as dir
         for block in iter(lambda: source.read(1024 * 1024), b""):
             md5.update(block)
     print("MODEL_MD5", md5.hexdigest(), "VERSION_MARKER", marker, flush=True)
+    assert md5.hexdigest() == "4736c072db0c929ca6be932680d0d406"
     assert md5.hexdigest() != marker
     model.replace(str(model) + ".part")
     xe._open_url = lambda *args, **kwargs: (_ for _ in ()).throw(

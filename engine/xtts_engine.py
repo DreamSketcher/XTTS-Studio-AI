@@ -146,6 +146,16 @@ def _sha256_of_file(path: str) -> str:
     return digest.hexdigest()
 
 
+def _md5_of_file(path: str) -> str:
+    # Only for entries with an explicitly specified actual file checksum;
+    # the Coqui version marker is not such a checksum.
+    digest = hashlib.md5()  # noqa: S324 — compatibility checksum, not a security anchor
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(_CHUNK_SIZE), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _check_xtts_config(path: str) -> None:
     """config.json обязан быть XTTS-конфигом (защита от подмены JSON'ом-пустышкой)."""
     with open(path, "rb") as f:
@@ -196,6 +206,10 @@ def verify_engine_file(path: str, entry: dict) -> tuple[bool, str]:
             actual = _sha256_of_file(path)
             if actual.lower() != entry["sha256"].lower():
                 return False, f"{name}: SHA-256 не совпал ({actual[:16]}…)"
+        if "md5" in entry:
+            actual = _md5_of_file(path)
+            if actual.lower() != entry["md5"].lower():
+                return False, f"{name}: md5 не совпал ({actual[:16]}…)"
         if entry.get("json") == "xtts_config":
             _check_xtts_config(path)
         elif entry.get("json") == "vocab":

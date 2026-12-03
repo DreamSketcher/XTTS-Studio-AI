@@ -447,3 +447,12 @@ def test_marker_file_is_still_checked_independently(tmp_path):
     assert xe.verify_engine_file(str(marker), entry) == (True, "ok")
     marker.write_text("a" * 32, encoding="ascii")
     assert not xe.verify_engine_file(str(marker), entry)[0]
+
+
+def test_generic_optional_file_md5_is_not_silently_ignored(tmp_path):
+    file = tmp_path / "other"
+    file.write_bytes(b"content")
+    entry = {"name": "other", "size": len(b"content"), "md5": hashlib.md5(b"content").hexdigest()}
+    assert xe.verify_engine_file(str(file), entry) == (True, "ok")
+    entry["md5"] = "0" * 32
+    assert "md5 не совпал" in xe.verify_engine_file(str(file), entry)[1]
