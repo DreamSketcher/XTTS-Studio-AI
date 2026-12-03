@@ -1,20 +1,19 @@
 """Install the pinned Windows FFmpeg + ffprobe bundle with explicit user consent."""
 
-import hashlib
-import os
 import shutil
 import subprocess
 import tempfile
-import urllib.request
 import zipfile
 from pathlib import Path
 
 from engine.install_lock import installation
 from engine.install_transaction import EnvironmentTransaction
+from engine.resumable_download import download_verified
 from engine.staged_install import staged_install
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "ffmpeg" / "bin"
+DOWNLOADS = ROOT / "python" / ".downloads"
 URL = (
     "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/"
     "autobuild-2026-11-22-12-36/ffmpeg-n8.1.3-39-g660b5aa7db-win64-gpl-8.1.zip"
@@ -79,7 +78,7 @@ def ffmpeg_status():
         return False
 
 
-def install_ffmpeg(progress_cb=None, *, _lock_held=False):
+def install_ffmpeg(progress_cb=None, *, _lock_held=False, control=None):
     """The caller must obtain informed user permission before calling this."""
     with installation("ffmpeg", already_held=_lock_held):
         EnvironmentTransaction(BIN).recover()
@@ -87,44 +86,35 @@ def install_ffmpeg(progress_cb=None, *, _lock_held=False):
         def build(stage):
             if progress_cb:
                 progress_cb("Скачиваю закреплённый FFmpeg/ffprobe (~197 МБ)...")
-            with tempfile.TemporaryDirectory(prefix="xtts-ffmpeg-download-") as temp:
-                archive = Path(temp) / "ffmpeg.zip"
-                digest = hashlib.sha256()
-                total = 0
-                request = urllib.request.Request(URL, headers={"User-Agent": "XTTS-Studio"})
-                with (
-                    urllib.request.urlopen(request, timeout=60) as response,
-                    archive.open("wb") as out,
-                ):
-                    while True:
-                        chunk = response.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-                        if total > ARCHIVE_SIZE:
-                            raise RuntimeError("Размер архива FFmpeg превышает ожидаемый")
-                        digest.update(chunk)
-                        out.write(chunk)
-                        if progress_cb:
-                            progress_cb(
-                                f"FFmpeg: {total // (1024 * 1024)} / {ARCHIVE_SIZE // (1024 * 1024)} МиБ"
-                            )
-                if total != ARCHIVE_SIZE or digest.hexdigest() != SHA256:
-                    raise RuntimeError("Размер или SHA-256 архива FFmpeg не совпал")
-                with zipfile.ZipFile(archive) as z:
-                    for name in ("ffmpeg.exe", "ffprobe.exe"):
-                        matches = [
-                            item
-                            for item in z.infolist()
-                            if item.filename.lower().endswith("/bin/" + name)
-                        ]
-                        if len(matches) != 1 or matches[0].file_size > 500 * 1024 * 1024:
-                            raise RuntimeError(f"Неожиданное содержимое архива: {name}")
-                        with z.open(matches[0]) as source, (Path(stage) / name).open("wb") as dest:
-                            shutil.copyfileobj(source, dest, 1024 * 1024)
+            archive = DOWNLOADS / f"ffmpeg-{SHA256}.zip.part"
+
+            def report(current, total):
+                if progress_cb:
+                    progress_cb(f"FFmpeg: {current} / {total} байт")
+
+            download_verified(URL, archive, ARCHIVE_SIZE, SHA256, report, control)
+            if control:
+                control.checkpoint()
+            if progress_cb:
+                progress_cb("Архив проверен. Распаковываю FFmpeg и ffprobe...")
+            with zipfile.ZipFile(archive) as z:
+                for name in ("ffmpeg.exe", "ffprobe.exe"):
+                    matches = [
+                        item
+                        for item in z.infolist()
+                        if item.filename.lower().endswith("/bin/" + name)
+                    ]
+                    if len(matches) != 1 or matches[0].file_size > 500 * 1024 * 1024:
+                        raise RuntimeError(f"Неожиданное содержимое архива: {name}")
+                    with z.open(matches[0]) as source, (Path(stage) / name).open("wb") as dest:
+                        shutil.copyfileobj(source, dest, 1024 * 1024)
             return True
 
         def verify(target, _result):
+            if control:
+                control.checkpoint()
             verify_ffmpeg(target)
 
-        return staged_install(BIN, build, verify, progress_cb)
+        result = staged_install(BIN, build, verify, progress_cb)
+        (DOWNLOADS / f"ffmpeg-{SHA256}.zip.part").unlink(missing_ok=True)
+        return result

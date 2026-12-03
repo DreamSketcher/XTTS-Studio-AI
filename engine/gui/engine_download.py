@@ -21,6 +21,7 @@ from tkinter import messagebox, ttk
 from i18n import t
 
 from engine import xtts_engine
+from engine.resumable_download import DownloadControl
 
 
 def _fmt_mb(n: float) -> str:
@@ -212,10 +213,30 @@ def _run_download(root, on_installed=None, on_closed=None):
         font=("Segoe UI", 9),
     ).pack(padx=24, anchor="w")
 
-    cancel_flag = {"cancelled": False}
+    control = DownloadControl()
+    pause_state = {"paused": False, "cancelled": False}
+    buttons = tk.Frame(win, bg="#2b2b2b")
+    buttons.pack(padx=24, pady=(14, 0), anchor="e")
+    pause_btn = tk.Button(
+        buttons, text="Пауза", bg="#3d3d3d", fg="#ffffff", padx=18, pady=6, borderwidth=0
+    )
+    pause_btn.pack(side="left", padx=(0, 8))
+
+    def _toggle_pause():
+        if pause_state["paused"]:
+            pause_state["paused"] = False
+            control.resume()
+            pause_btn.config(text="Пауза")
+        else:
+            pause_state["paused"] = True
+            control.pause()
+            pause_btn.config(text="Продолжить")
+            file_var.set("Пауза: ожидание завершения текущего сетевого чтения...")
+
+    pause_btn.config(command=_toggle_pause)
 
     cancel_btn = tk.Button(
-        win,
+        buttons,
         text=t("engine_dl_cancel"),
         bg="#3d3d3d",
         fg="#ffffff",
@@ -225,10 +246,12 @@ def _run_download(root, on_installed=None, on_closed=None):
         borderwidth=0,
         cursor="hand2",
     )
-    cancel_btn.pack(padx=24, pady=(14, 0), anchor="e")
+    cancel_btn.pack(side="left")
 
     def _request_cancel():
-        cancel_flag["cancelled"] = True
+        pause_state["cancelled"] = True
+        control.cancel()
+        pause_btn.config(state="disabled")
         cancel_btn.config(state="disabled", text=t("engine_dl_cancel_requested"))
 
     cancel_btn.config(command=_request_cancel)
@@ -269,7 +292,16 @@ def _run_download(root, on_installed=None, on_closed=None):
 
         def _apply():
             with contextlib.suppress(Exception):
-                file_var.set(file_text)
+                if not pause_state["paused"]:
+                    file_var.set(file_text)
+                pause_btn.config(
+                    state=(
+                        "disabled"
+                        if pause_state["cancelled"]
+                        or (stage == "verify" and not pause_state["paused"])
+                        else "normal"
+                    )
+                )
                 overall_var.set(overall_text)
                 bar["value"] = pct
 
@@ -303,7 +335,15 @@ def _run_download(root, on_installed=None, on_closed=None):
 
     def _work():
         try:
-            result = xtts_engine.download_engine(progress_cb=_progress, cancelled_cb=cancel_flag)
+
+            def cancelled():
+                try:
+                    control.checkpoint()
+                    return False
+                except InterruptedError:
+                    return True
+
+            result = xtts_engine.download_engine(progress_cb=_progress, cancelled_cb=cancelled)
         except Exception as e:  # страховка: download_engine не должен кидать наружу
             result = {"ok": False, "error": str(e), "cancelled": False}
         win.after(0, lambda: _finish(result))

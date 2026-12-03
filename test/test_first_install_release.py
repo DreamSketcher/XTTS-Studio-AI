@@ -69,7 +69,12 @@ def test_manifest_check_fails_if_new_runtime_code_is_missing(tmp_path, monkeypat
 
 def test_runtime_bootstrap_checks_consent_digest_and_existing_runtime():
     script = (ROOT / "bootstrap_runtime.ps1").read_text(encoding="utf-8")
-    assert script.index("DialogResult]::Yes") < script.index("Invoke-WebRequest")
+    # The worker is defined above the consent dialog, but invoked only afterward.
+    assert script.index("DialogResult]::Yes") < script.index("$form.Add_Shown")
+    assert "AddRange([long]$offset)" in script
+    assert "Content-Range" in script
+    assert "FileShare]::None" in script
+    assert "InnerException" in script and "@(32, 33)" in script
     assert script.index("Get-FileHash") < script.index("& $tar -xzf")
     assert script.index("Get-FileHash") < script.index("& $candidateExe")
     assert script.count("Test-Path -LiteralPath $runtime") >= 3

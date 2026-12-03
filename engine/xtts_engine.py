@@ -40,6 +40,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import ssl
 import time
 import urllib.error
@@ -321,8 +322,15 @@ def _download_one(
             try:
                 if os.path.exists(part):
                     offset = os.path.getsize(part)
-                    if offset >= expected_size:
-                        offset = 0  # больше ожидаемого — битый остаток, качаем заново
+                    if offset > expected_size:
+                        offset = 0
+                        os.remove(part)
+                    elif offset == expected_size:
+                        ok, _ = verify_engine_file(part, entry)
+                        if ok:
+                            os.replace(part, dest)
+                            return offset
+                        offset = 0
                         os.remove(part)
                 with _open_url(url, offset=offset) as response:
                     status = getattr(response, "status", None) or 200
@@ -333,6 +341,15 @@ def _download_one(
                             os.remove(part)
                         response.close()
                         continue
+                    if status == 206:
+                        value = response.headers.get("Content-Range", "")
+                        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", value)
+                        if not match or tuple(map(int, match.groups())) != (
+                            offset,
+                            expected_size - 1,
+                            expected_size,
+                        ):
+                            raise ValueError("Сервер вернул неверный Content-Range")
                     downloaded = offset
                     mode = "ab" if offset else "wb"
                     with open(part, mode) as f:
@@ -342,6 +359,8 @@ def _download_one(
                             block = response.read(_CHUNK_SIZE)
                             if not block:
                                 break
+                            if downloaded + len(block) > expected_size:
+                                raise ValueError("Размер загрузки превышает ожидаемый")
                             f.write(block)
                             downloaded += len(block)
                             _emit(
@@ -354,6 +373,8 @@ def _download_one(
                                 overall_done=overall_done_before + downloaded,
                                 overall_total=ENGINE_TOTAL_BYTES,
                             )
+                if downloaded < expected_size:
+                    raise EOFError("Загрузка прервалась; частичный файл сохранён")
                 _emit(
                     progress_cb,
                     file=name,

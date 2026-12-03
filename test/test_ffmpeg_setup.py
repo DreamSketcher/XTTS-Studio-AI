@@ -13,6 +13,7 @@ from engine.install_lock import InstallLock
 def fake_install(tmp_path, monkeypatch):
     target = tmp_path / "ffmpeg" / "bin"
     monkeypatch.setattr(ffmpeg_setup, "BIN", target)
+    monkeypatch.setattr(ffmpeg_setup, "DOWNLOADS", tmp_path / "downloads")
     monkeypatch.setattr("engine.install_lock.INSTALL_LOCK", InstallLock(str(tmp_path / "lock")))
     body = io.BytesIO()
     with zipfile.ZipFile(body, "w") as z:
@@ -23,7 +24,7 @@ def fake_install(tmp_path, monkeypatch):
     monkeypatch.setattr(ffmpeg_setup, "SHA256", hashlib.sha256(data).hexdigest())
     monkeypatch.setattr(ffmpeg_setup, "ARCHIVE_SIZE", len(data))
     monkeypatch.setattr(
-        ffmpeg_setup.urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(data)
+        "engine.resumable_download.urllib.request.urlopen", lambda *args, **kwargs: io.BytesIO(data)
     )
     return target
 

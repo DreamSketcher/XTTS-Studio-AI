@@ -243,7 +243,7 @@ def _show_startup_install_window(variant):
 
     win = tk.Tk()
     win.title(i18n.t("win_update_settings_title"))
-    win.geometry("500x200")
+    win.geometry("640x360")
     win.resizable(False, False)
 
     # Центрирование окна по центру экрана
@@ -251,9 +251,9 @@ def _show_startup_install_window(variant):
         win.update_idletasks()
         sw = win.winfo_screenwidth()
         sh = win.winfo_screenheight()
-        x = (sw - 500) // 2
-        y = (sh - 200) // 2
-        win.geometry(f"500x200+{x}+{y}")
+        x = (sw - 640) // 2
+        y = (sh - 360) // 2
+        win.geometry(f"640x360+{x}+{y}")
     except Exception:
         pass
 
@@ -367,7 +367,15 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
 
     lbl_title = tk.Label(
         win,
-        text="🛠️ Автоматическое восстановление библиотек...",
+        text=(
+            "⬇️ Установка FFmpeg"
+            if ffmpeg_install
+            else (
+                "⬇️ Установка базовых зависимостей"
+                if initial_install
+                else "🛠️ Восстановление библиотек"
+            )
+        ),
         fg="#ffffff",
         bg="#2b2b2b",
         font=("Segoe UI", 11, "bold"),
@@ -391,8 +399,50 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
     progress = ttk.Progressbar(
         win, orient="horizontal", length=460, mode="indeterminate", style="TProgressbar"
     )
-    progress.pack(padx=20, pady=(0, 20))
+    progress.pack(padx=20, pady=(0, 10))
     progress.start(10)
+    from tkinter.scrolledtext import ScrolledText
+    from engine.resumable_download import DownloadControl
+
+    log_view = ScrolledText(win, height=6, width=72, state="disabled", bg="#1e1e1e", fg="#dddddd")
+    log_view.pack(padx=20, fill="both", expand=True)
+    buttons = tk.Frame(win, bg="#2b2b2b")
+    buttons.pack(padx=20, pady=8, anchor="e")
+    control = DownloadControl()
+    state = {"paused": False, "cancelled": False, "download": False}
+    pause_button = None
+
+    if ffmpeg_install:
+
+        def toggle_pause():
+            if state["paused"]:
+                state["paused"] = False
+                control.resume()
+                pause_button.config(text="Пауза")
+            else:
+                state["paused"] = True
+                control.pause()
+                pause_button.config(text="Продолжить")
+                lbl_status.config(text="Приостановка после текущего сетевого чтения...")
+
+        def cancel_download():
+            state["cancelled"] = True
+            control.cancel()
+            pause_button.config(state="disabled")
+            cancel_button.config(state="disabled", text="Остановка...")
+            lbl_status.config(text="Останавливаем загрузку; файл будет сохранён.")
+
+        pause_button = tk.Button(buttons, text="Пауза", command=toggle_pause, state="disabled")
+        pause_button.pack(side="left", padx=5)
+        cancel_button = tk.Button(buttons, text="Отмена", command=cancel_download)
+        cancel_button.pack(side="left")
+    else:
+        tk.Label(
+            buttons,
+            text="Установка выполняется; текущий этап нельзя безопасно прервать.",
+            bg="#2b2b2b",
+            fg="#aaaaaa",
+        ).pack()
 
     def progress_cb(line):
         line_str = line.replace("\r", "").strip()
@@ -409,7 +459,35 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
         except OSError:
             pass
         try:
-            win.after(0, lambda: lbl_status.config(text=line_str[:80]))
+
+            def update_progress():
+                if not state["paused"]:
+                    lbl_status.config(text=line_str[:100])
+                log_view.configure(state="normal")
+                log_view.insert("end", line_str + "\n")
+                if int(log_view.index("end-1c").split(".")[0]) > 300:
+                    log_view.delete("1.0", "51.0")
+                log_view.see("end")
+                log_view.configure(state="disabled")
+                if ffmpeg_install:
+                    import re
+
+                    match = re.fullmatch(r"FFmpeg: (\d+) / (\d+) байт", line_str)
+                    state["download"] = bool(match) or line_str.startswith(
+                        "Скачиваю закреплённый FFmpeg"
+                    )
+                    if match:
+                        current, total = map(int, match.groups())
+                        progress.stop()
+                        progress.configure(mode="determinate", maximum=total, value=current)
+                    else:
+                        progress.configure(mode="indeterminate")
+                        progress.start(10)
+                    enabled = (state["download"] or state["paused"]) and not state["cancelled"]
+                    pause_button.configure(state="normal" if enabled else "disabled")
+                    cancel_button.configure(state="normal" if enabled else "disabled")
+
+            win.after(0, update_progress)
         except RuntimeError:
             # Окно уже не в mainloop (например, было закрыто раньше времени
             # или сработала гонка потоков) — обновление интерфейса просто
@@ -469,7 +547,32 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
             if ffmpeg_install:
                 from engine.ffmpeg_setup import install_ffmpeg
 
-                install_ffmpeg(progress_cb=progress_cb, _lock_held=True)
+                while True:
+                    try:
+                        install_ffmpeg(progress_cb=progress_cb, _lock_held=True, control=control)
+                        break
+                    except InterruptedError:
+                        return
+                    except Exception as exc:
+                        _log_startup_error(traceback.format_exc())
+                        answer = {"retry": False}
+                        ready = threading.Event()
+                        error = str(exc)
+
+                        def ask_retry():
+                            try:
+                                answer["retry"] = messagebox.askretrycancel(
+                                    "Ошибка загрузки FFmpeg",
+                                    error + "\n\nЧастичный файл сохранён. Повторить?",
+                                    parent=win,
+                                )
+                            finally:
+                                ready.set()
+
+                        win.after(0, ask_retry)
+                        ready.wait()
+                        if not answer["retry"]:
+                            return
                 win.after(
                     0,
                     lambda: messagebox.showinfo(

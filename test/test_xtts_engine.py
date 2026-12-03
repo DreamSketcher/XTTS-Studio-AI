@@ -9,7 +9,6 @@ import pytest
 
 import engine.xtts_engine as xe
 
-
 # ── Фейковый движок в tmp_path ─────────────────────────────────────────────────
 
 CONTENTS = {
@@ -117,6 +116,9 @@ class _FakeRawResponse:
         self._data = data
         self._pos = offset
         self.status = 206 if offset else 200
+        self.headers = (
+            {"Content-Range": f"bytes {offset}-{len(data)-1}/{len(data)}"} if offset else {}
+        )
         self._on_read = on_read
 
     def read(self, n: int = -1) -> bytes:
@@ -359,3 +361,62 @@ def test_preload_loads_model_when_engine_ready(monkeypatch):
 
     gen._preload_model()
     assert gen.model_ready is True
+
+
+def test_complete_partial_file_is_verified_and_promoted_without_network(
+    fake_engine, fake_net, monkeypatch
+):
+    calls, state = fake_net
+    bases = ("https://fake-only/",)
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", bases)
+    state["mapping"] = _url_mapping(bases)
+    with open(os.path.join(fake_engine, "model.pth.part"), "wb") as f:
+        f.write(CONTENTS["model.pth"])
+    result = xe.download_engine()
+    assert result["ok"]
+    assert not any(url.endswith("model.pth") for url, _ in calls)
+
+
+def test_short_response_retries_from_partial(fake_engine, fake_net, monkeypatch):
+    bases = ("https://fake-only/",)
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", bases)
+    monkeypatch.setattr(xe, "_RETRY_BACKOFF_SEC", 0)
+    offsets = []
+
+    def open_url(url, offset=0, timeout=30):
+        name = url.rsplit("/", 1)[-1]
+        data = CONTENTS[name]
+        offsets.append((name, offset))
+        response = _FakeRawResponse(data, offset)
+        if name == "model.pth" and offset == 0:
+            original = response.read
+            count = [0]
+
+            def read(n):
+                count[0] += 1
+                return original(4) if count[0] == 1 else b""
+
+            response.read = read
+        return response
+
+    monkeypatch.setattr(xe, "_open_url", open_url)
+    assert xe.download_engine()["ok"]
+    assert ("model.pth", 4) in offsets
+
+
+def test_invalid_range_never_appends_to_partial(fake_engine, monkeypatch):
+    entry = xe.ENGINE_FILES[0]
+    partial = os.path.join(fake_engine, entry["name"] + ".part")
+    with open(partial, "wb") as out:
+        out.write(CONTENTS[entry["name"]][:4])
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", ("https://fake-only/",))
+
+    def bad_response(url, offset=0, timeout=30):
+        response = _FakeRawResponse(CONTENTS[entry["name"]], offset)
+        response.headers["Content-Range"] = "bytes 5-10/17"
+        return response
+
+    monkeypatch.setattr(xe, "_open_url", bad_response)
+    with pytest.raises(RuntimeError, match="Content-Range"):
+        xe._download_one(entry, 0, None, None, 1, 1)
+    assert open(partial, "rb").read() == CONTENTS[entry["name"]][:4]
