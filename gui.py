@@ -221,7 +221,36 @@ def _log_startup_error(error_message):
 OPEN_UPDATES_ON_STARTUP = False
 
 
+def _with_tk_cleanup(function, *args, **kwargs):
+    """Collect unreachable old interpreters only on the thread owning Tk.
+
+    This must run both before the next worker starts and after the helper's
+    frame has gone away: worker-side GC can otherwise destroy a previous Tk.
+    """
+    import gc
+
+    gc.collect()
+    try:
+        return function(*args, **kwargs)
+    finally:
+        gc.collect()
+
+
 def _show_startup_install_window(variant):
+    return _with_tk_cleanup(_show_startup_install_window_impl, variant)
+
+
+def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg_install=False):
+    return _with_tk_cleanup(
+        _show_startup_recovery_window_impl, broken_packages, initial_install, ffmpeg_install
+    )
+
+
+def _run_scan_with_splash(diagnostics_fn):
+    return _with_tk_cleanup(_run_scan_with_splash_impl, diagnostics_fn)
+
+
+def _show_startup_install_window_impl(variant):
     """
     Отображает легковесное Tkinter окно установки PyTorch до того,
     как будут импортированы модули GUI и загружен PyTorch. Это гарантирует
@@ -373,7 +402,9 @@ def _destroy_progress_window(win, progress):
         win.destroy()
 
 
-def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg_install=False):
+def _show_startup_recovery_window_impl(
+    broken_packages, initial_install=False, ffmpeg_install=False
+):
     """
     Отображает легковесное Tkinter окно автоматического восстановления
     удаленных/поврежденных библиотек (self-healing) до старта главного GUI.
@@ -710,7 +741,7 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
     return outcome
 
 
-def _run_scan_with_splash(diagnostics_fn):
+def _run_scan_with_splash_impl(diagnostics_fn):
     """Показывает переливающийся сплэш-экран ("XTTS Studio AI"), пока в фоновом
     потоке выполняется diagnostics_fn() — САМА диагностика не меняется ни
     на йоту, это чистая визуальная обёртка поверх честного скана.
@@ -858,6 +889,10 @@ def _run_scan_with_splash(diagnostics_fn):
         # the Tk thread, not later in a worker's garbage collection.
         _pulse = None
         _poll_worker = None
+        # A propagated diagnostic exception retains this frame in its
+        # traceback. Do not let that traceback retain Tk objects.
+        title_lbl = author_lbl = author_underline = status_lbl = None
+        splash = None
 
     if not worker_started:
         return diagnostics_fn()

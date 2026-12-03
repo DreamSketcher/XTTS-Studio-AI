@@ -99,7 +99,11 @@ def _windows_child(temp_dir):
 
     tree = ast.parse((ROOT / "gui.py").read_text(encoding="utf-8"))
     names = {
+        "_with_tk_cleanup",
         "_destroy_progress_window",
+        "_show_startup_recovery_window_impl",
+        "_show_startup_install_window_impl",
+        "_run_scan_with_splash_impl",
         "_show_startup_recovery_window",
         "_show_startup_install_window",
         "_run_scan_with_splash",
