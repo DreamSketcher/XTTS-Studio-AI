@@ -291,7 +291,12 @@ def _run_download(root, on_installed=None, on_closed=None):
         elif stage == "resume":
             file_text = t("engine_dl_resume", evt.get("file", ""), _fmt_mb(evt.get("file_done", 0)))
         elif stage == "replay":
-            file_text = t("engine_dl_replay", evt.get("file", ""))
+            file_text = t(
+                "engine_dl_replay",
+                evt.get("file", ""),
+                _fmt_mb(evt.get("replay_done", 0)),
+                _fmt_mb(evt.get("replay_total", evt.get("file_done", 0))),
+            )
         else:
             file_text = t(
                 "engine_dl_file",

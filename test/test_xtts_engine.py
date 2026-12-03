@@ -499,7 +499,7 @@ def test_ignored_range_replays_prefix_without_losing_saved_bytes(fake_engine, mo
     )
     events = []
     xe._download_one(entry, 0, events.append, None, 1, 1)
-    assert any(e.get("stage") == "replay" for e in events)
+    assert any(e.get("stage") == "replay" and e.get("replay_done") == 7 for e in events)
     assert (fake_engine / "model.pth").read_bytes() == CONTENTS["model.pth"]
 
 
@@ -572,3 +572,73 @@ def test_engine_download_lock_prevents_concurrent_writers(fake_engine, fake_net)
         assert fake_net[0] == []
     finally:
         lock.release()
+
+
+def test_hard_process_exit_preserves_progress_and_next_process_resumes(tmp_path):
+    import subprocess
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    data = bytes(range(256)) * 16384
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            header = self.headers.get("Range")
+            requests.append(header)
+            offset = int(header[6:-1]) if header else 0
+            self.send_response(206 if header else 200)
+            if header:
+                self.send_header("Content-Range", f"bytes {offset}-{len(data) - 1}/{len(data)}")
+            self.send_header("Content-Length", str(len(data) - offset))
+            self.end_headers()
+            try:
+                self.wfile.write(data[offset:])
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    script = r"""
+import os, sys
+from engine import xtts_engine as xe
+xe.ENGINE_DIR = sys.argv[1]
+xe.ENGINE_FILES = ({"name": "model.pth", "size": int(sys.argv[3]), "sha256": sys.argv[4]},)
+xe.ENGINE_TOTAL_BYTES = int(sys.argv[3])
+xe.ENGINE_BASE_URLS = (sys.argv[2],)
+xe._RETRY_BACKOFF_SEC = 0
+xe._CHUNK_SIZE = 262144
+def event(e):
+    if sys.argv[5] == "kill" and e.get("file_done", 0) >= 524288:
+        os._exit(45)
+result = xe.download_engine(progress_cb=event)
+assert result["ok"], result
+"""
+    args = [
+        sys.executable,
+        "-c",
+        script,
+        str(tmp_path),
+        f"http://127.0.0.1:{server.server_port}/",
+        str(len(data)),
+        hashlib.sha256(data).hexdigest(),
+    ]
+    try:
+        first = subprocess.run([*args, "kill"], capture_output=True, timeout=20)
+        assert first.returncode == 45, first.stderr
+        part = tmp_path / "model.pth.part"
+        offset = part.stat().st_size
+        assert 524288 <= offset < len(data)
+        second = subprocess.run([*args, "finish"], capture_output=True, timeout=20)
+        assert second.returncode == 0, second.stderr
+        assert f"bytes={offset}-" in requests
+        assert (tmp_path / "model.pth").read_bytes() == data
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

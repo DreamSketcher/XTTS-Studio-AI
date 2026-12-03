@@ -340,7 +340,7 @@ def _event(progress_cb, entry, done_before, index, count, downloaded, stage=None
     )
 
 
-def _replay_prefix(response, part, offset, cancelled_cb):
+def _replay_prefix(response, part, offset, cancelled_cb, progress_cb=None):
     """For a server ignoring Range, compare its stream before appending anything.
 
     This preserves the saved file on mismatch, cancel or interrupted comparison.
@@ -358,6 +358,8 @@ def _replay_prefix(response, part, offset, cancelled_cb):
             if len(block) > remaining or existing.read(len(block)) != block:
                 raise ValueError("Сохранённая часть отличается от источника; файл .part сохранён")
             remaining -= len(block)
+            if progress_cb:
+                progress_cb(offset - remaining, offset)
 
 
 def _download_one(entry, overall_done_before, progress_cb, cancelled_cb, file_index, file_count):
@@ -429,7 +431,23 @@ def _download_one(entry, overall_done_before, progress_cb, cancelled_cb, file_in
                                 offset,
                                 "replay",
                             )
-                            _replay_prefix(response, part, offset, cancelled_cb)
+
+                            def report_replay(compared, total):
+                                _emit(
+                                    progress_cb,
+                                    file=name,
+                                    file_index=file_index,
+                                    file_count=file_count,
+                                    file_done=offset,
+                                    file_total=expected_size,
+                                    overall_done=overall_done_before + offset,
+                                    overall_total=ENGINE_TOTAL_BYTES,
+                                    stage="replay",
+                                    replay_done=compared,
+                                    replay_total=total,
+                                )
+
+                            _replay_prefix(response, part, offset, cancelled_cb, report_replay)
                         elif status == 206:
                             value = response.headers.get("Content-Range", "")
                             match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", value)
