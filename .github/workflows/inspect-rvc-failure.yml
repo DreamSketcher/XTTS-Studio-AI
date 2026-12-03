@@ -14,8 +14,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api repos/DreamSketcher/XTTS-Studio-AI/actions/runs/47220389573/logs > logs.zip
-          unzip -q logs.zip -d logs
+          if ! gh api repos/DreamSketcher/XTTS-Studio-AI/actions/runs/47220389573/logs > logs.zip 2>err.txt; then echo "::error::FETCH: $(cat err.txt)"; exit 1; fi
+          if ! unzip -q logs.zip -d logs 2>err.txt; then echo "::error::UNZIP: $(cat err.txt) size=$(wc -c < logs.zip)"; exit 1; fi
           find logs -type f -name '*.txt' -print
           file=$(find logs -type f -name '*.txt' | head -1)
           tail -35 "$file"
