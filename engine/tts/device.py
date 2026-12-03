@@ -15,9 +15,8 @@ _device = None
 
 
 def detect_device() -> str:
-    global _device
-    if _device is None:
-        import torch  # type: ignore
+    from engine.settings_store import load_settings
 
-        _device = "cuda" if torch.cuda.is_available() else "cpu"
-    return _device
+    if load_settings().get("torch_device_preference") == "cpu":
+        return "cpu"
+    return "cuda" if torch.cuda.is_available() else "cpu"

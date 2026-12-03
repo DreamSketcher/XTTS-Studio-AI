@@ -59,10 +59,16 @@ The application does not always need an internet connection. Internet access is 
 
 ## Quick start
 
+> **First start without Python.** Run `XTTS Studio.exe` or `Start_XTTS.bat` from the fully extracted application directory. When `python\runtime\python.exe` is missing, the script asks permission to download pinned Python 3.11.18 (~49 MB) from the python-build-standalone GitHub release, verifies SHA-256 and checks pip and Tk. It does not overwrite an existing runtime directory. After CPML consent, the app offers to install pinned base packages and CPU PyTorch into a staged environment; this can require several gigabytes and building some packages from source. After successful checks, a missing XTTS v2 model is offered separately (~1.9 GB). Declining stops the respective installation. RVC and llama.cpp remain optional and are installed separately on request. This new path still needs testing on real Windows with real network packages.
+>
+> Package versions are pinned but package hashes are not checked; build dependencies may be downloaded separately. FFmpeg/ffprobe (for MP3) are offered separately (~197 MB, archive SHA-256 checked); WAV remains available if declined. Optional llama.cpp installation offers its missing dependencies, including `diskcache` 5.6.3: CVE-2025-69872 makes caches writable by untrusted users unsafe. The application does not use its own diskcache cache.
+>
+> Alternatively, [release v1.1.100](https://github.com/DreamSketcher/XTTS-Studio-AI/releases/tag/v1.1.100) offers `XTTS.Studio.7z.001` and `XTTS.Studio.7z.002`; place both together and extract `.001` using 7-Zip. The old small `XTTS-Studio-portable.zip` and new `XTTS-Studio-update.zip` are update archives, not complete builds with Python. The multipart archive has not been verified here on a new PC.
+
 ![Main window and generation](./screenshots/01_main_generation.png)
 
 1. Unpack XTTS Studio into a path without Cyrillic characters.
-2. Run `XTTS Studio.exe`.
+2. Run `Start_XTTS.bat` for first-time setup, or `XTTS Studio.exe` when the runtime is already present.
 3. On first launch, open the XTTS v2 license text and accept the CPML (see «First launch: XTTS v2 license screen (CPML)» below).
 4. Select a voice reference of roughly **10–20 seconds**.
 5. Enter your text.
@@ -78,7 +84,7 @@ The application does not always need an internet connection. Internet access is 
 
 ### What `XTTS Studio.exe` is
 
-`XTTS Studio.exe` is a lightweight launcher wrapper converted from the startup batch script and packaged with the application icon for convenience. It does not contain heavy AI models or core source logic; it stores the runtime launch environment configuration, paths to `python\runtime\python.exe` and `gui.py`, and startup parameters.
+`XTTS Studio.exe` is a lightweight Windows launcher that offers to bootstrap Python when the runtime is missing. It does not contain heavy AI models or core source logic; it stores the runtime launch environment configuration, paths to `python\runtime\python.exe` and `gui.py`, and startup parameters.
 
 The launcher is tracked in Git (`!XTTS Studio.exe` in `.gitignore`) and included in release update payloads (`json/version.json`). If the portable folder layout or runtime paths ever change in future updates, the launcher executable is automatically updated on client installations. All application configurations and release manifests reside under the `json/` directory.
 
@@ -123,7 +129,7 @@ The consent check does not depend on importing `num2words`, `pydub`, `torch` or 
 - pressing **Generate** or starting batch processing without consent opens the confirmation before tasks are queued;
 - delete `json/cpml_consent.json` and start the app again to see the screen again.
 
-The consent flag is stored in `json/cpml_consent.json` (next to the app) and is never part of the release payload. If the app folder is read-only (e.g. installed into `Program Files` without administrator rights), the screen is shown on every launch and consent applies to the current session only.
+The consent flag is stored in `json/cpml_consent.json` (next to the app) and is never part of the release payload. If the app folder is read-only and consent cannot be saved, the dialog reports the error; startup does not continue without explicit consent.
 
 If you prefer to consent explicitly via the environment (as the Coqui TTS documentation instructs), set `COQUI_TOS_AGREED=1` and restart the app:
 
@@ -583,32 +589,17 @@ torchaudio  2.2.2
 torchvision 0.17.2
 ```
 
-Available variants:
+The installer supports `cu121` (official CUDA 12.1 wheels for NVIDIA) and `cpu`. The CUDA version reported by `nvidia-smi` describes driver capability, not an installed toolkit or a guarantee of operation. CUDA requires a driver reporting at least CUDA 12.1 and a detectable compute capability. Blackwell devices (compute capability 10.x/12.x) are incompatible with this frozen stack; the installer does not silently upgrade it.
 
-- `cu128` — NVIDIA CUDA 12.8;
-- `cpu` — universal CPU build.
+The installer downloads wheels and dependencies with `requirements.txt` constraints, copies the entire target `site-packages`, and runs `pip --target --upgrade` **inside the copy**. Versions, imports and, for GPU, a CUDA operation are checked before and after promotion. Errors or cancellation trigger rollback; if the process dies between renames, the journal is recovered before the GUI starts. Do not delete `.xtts-torch-transaction.json` or its backup manually if recovery reports an error.
 
-Variant selection:
+The two directory renames are not an atomic exchange for external readers. Recovery cannot be guaranteed after disk failure or sudden power loss. Allow extra disk space for a complete environment copy and the wheels, and use a filesystem supporting directory renames; symlinks and junctions inside the environment are unsupported. On Windows, locked files can prevent promotion or rollback: close other processes and restart the app. Cancellation during copying takes effect after the current copy completes.
 
-1. respect the saved CPU/GPU preference;
-2. require NVIDIA with reported CUDA 12.8 or newer;
-3. skip variants previously marked broken;
-4. force CPU when CUDA is requested on a non-NVIDIA machine.
+The inter-process lock covers cooperating in-app installers and cleanup, not external pip, scripts, or programs that do not take the same lock. PyTorch, RVC and llama.cpp installation and removal use a staged copy, checks and rollback. Other individual-package recovery paths are not yet transactional. Direct pip repair in the legacy `XTTS_DIAG.bat` has been disabled; use the application settings. Resume rechecks dependencies rather than continuing a partial write.
 
-The installer:
+Isolated tests do not replace validation on Windows, a real GPU, and actual XTTS/RVC models. If compute capability cannot be determined CUDA installation stops with an error.
 
-- uses a shared install lock so two pip processes cannot modify the environment concurrently;
-- stores its stage in `.torch_install_checkpoint.json` and supports resume;
-- removes previous `torch*`, `functorch`, `triton`, and `nvidia_*` target folders;
-- uses the local `python/pip_cache`;
-- verifies import in a separate process;
-- requires `torch.cuda.is_available() == True` for the CUDA variant;
-- marks a failed variant broken and falls back to CPU;
-- records the successful variant in `.torch_installed_variant.json`.
-
-`cancel_install_torch()` terminates the active pip process and releases the install lock. `clean_torch_cache()` removes shared temp/pip cache and the Torch checkpoint.
-
-**Real case:** a CUDA wheel installs but the driver/GPU still makes `torch.cuda.is_available()` false. The application records `cu128` in `.torch_broken_variants.json` and installs the CPU build instead of keeping a non-working GPU setup.
+Sources: [official PyTorch versions](https://pytorch.org/get-started/previous-versions/), [NVIDIA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html).
 
 ### Local llama.cpp installation
 
@@ -618,22 +609,19 @@ The installer:
 |----------|-------------------|
 | NVIDIA + CUDA | CUDA prebuilt wheel |
 | AMD / Intel | Vulkan prebuilt wheel |
-| no suitable GPU or backend marked broken | CPU build |
+| no GPU detected | CPU build |
 
 The CPU variant may be built from source. `build_cmake_args()` disables AVX/AVX2/FMA/F16C instructions that the detected CPU does not support, and compilation uses the available cores.
 
 `llama_cpp_status()` first checks package integrity (`__init__.py`, `llama.py`, `llama_cache.py`), then imports it in a separate process. An incomplete directory is treated as an interrupted installation, not a working package.
 
-Installation has two verification stages:
-
-1. import `llama_cpp` in a separate process;
-2. `smoke_test_gpu_init()` for a GPU backend: actually create `Llama(..., n_gpu_layers=-1)` with an available GGUF model.
-
-If a CUDA/Vulkan wheel imports but crashes during real model initialization, that backend is recorded in `.llama_broken_backends.json` and installation falls back to CPU. This test is stronger than a plain `import llama_cpp`.
+Installation uses a staged environment. GPU builds must report `llama_supports_gpu_offload()`; when a GGUF model is available, the installer also creates `Llama(..., n_gpu_layers=-1)`. Without a model it warns that initialization was not tested. These checks alone do not establish how many layers actually run on the GPU. A failure rolls back rather than silently installing CPU. A documented CUDA wheel index is selected conservatively using driver capability and compute capability, not by equating driver and wheel versions; wheel availability for a particular platform is not guaranteed. Source: [llama-cpp-python](https://pypi.org/project/llama-cpp-python/).
 
 Interrupted state is stored in `.llama_install_checkpoint.json`; the successful backend is stored in `.llama_installed_backend.json`. An orphan checkpoint is cleared automatically when the library already works.
 
-During a long CPU build, a watchdog checks file activity. “No files changed recently” is a possible-stall warning, not an automatic cancellation.
+After separate consent, missing pinned direct dependencies including `diskcache` 5.6.3 are installed before the wheel with `--no-deps`. diskcache uses pickle and is vulnerable to cache tampering by untrusted writers (CVE-2025-69872); protect the cache directory and do not use untrusted cache files. The application does not use its own diskcache cache. The installer checks direct mandatory dependency metadata and versions in the target before and after promotion and runs the import in an isolated subprocess (`-I -S`); a failure rolls back. This does not fully verify transitive dependencies, file integrity or security. Do not modify the live environment during an operation. `diskcache` was intentionally removed from the base due to pickle-cache risks (see `SECURITY_BASELINE.md`).
+
+During a long CPU build, a watchdog checks file activity. During pip, cancellation does not kill pip alone: the installer holds the lock and waits for pip and its output to finish before discarding the staged copy. This can take a long time or hang if the build hangs. Cancellation during copying or verification is only observed between steps. A forcibly terminated application or independently detached children are not protected by this mechanism; Windows builds have not been tested.
 
 ### RVC environment installation
 
@@ -649,18 +637,20 @@ Why this is more involved than a normal `pip install`:
 
 The installer:
 
-- detects the installed Torch build (`cpu` or `cu128`) and reuses the same package index;
+- detects the installed Torch build (`cpu`, `cu121` or an existing `cu128`) and reuses the same package index;
 - creates dynamic constraints from versions actually present in `site-packages`;
 - installs `rvc-python --no-deps`, then reads real `Requires-Dist` entries from its METADATA;
 - uses prebuilt fairseq wheels for Windows Python 3.10/3.11/3.12 when available;
 - avoids installing the obsolete `dataclasses` backport over Python 3.11;
 - installs fairseq/sacrebleu dependencies separately while preserving shared `portalocker`;
 - force-restores compatible NumPy and PyYAML;
-- retries without `--upgrade` after WinError 5 to avoid overwriting locked files;
-- can install up to six discovered missing modules;
+- installs into a staged copy without retrying a failed update without `--upgrade`;
+- attempts to install only known missing modules with frozen versions;
 - finally verifies `from rvc_python.infer import RVCInference` in a separate process.
 
-`uninstall_rvc()` removes RVC/fairseq-specific packages but intentionally leaves `portalocker` because it is a shared dependency.
+Before and after promotion, RVC checks versions of already installed pinned distributions and the working Torch stack. Version metadata is not a full integrity check: same-version file changes and unpinned packages are not independently verified.
+
+`uninstall_rvc()` removes only RVC files and retains shared dependencies, including fairseq, Hydra and PyAV.
 
 **Real case:** RVC is installed into a CPU environment. Dynamic constraints pin the existing `torch+cpu`, preventing pip from replacing it with `cu128` and downloading several gigabytes again.
 
@@ -689,7 +679,7 @@ A fully successful result is cached in `.env_diagnostics_cache.json`. The cache 
 - `site-packages` mtime;
 - number of entries in `site-packages`.
 
-Before probing, diagnostics removes an accidentally installed `dataclasses` backport that can shadow the Python 3.11 standard library and break Torch, torchvision, and pip itself.
+Diagnostics does not automatically delete the `dataclasses` backport; removal is part of an explicit recovery operation.
 
 `clear_diagnostics_cache()` forces the next check to run again. `clean_pip_download_cache()` removes the shared `python/temp` and `python/pip_cache` for Torch, RVC, and llama.cpp; it must not be used during an active installation.
 
@@ -825,7 +815,7 @@ After preflight, `main()` calls `updater.check_startup_health()`:
 | `.env_diagnostics_cache.json` | cache of a fully successful diagnostics run |
 | `.known_safe_files.json` | scanner safe/unsafe/deleted history |
 | `.torch_install_checkpoint.json` | interrupted Torch installation stage |
-| `.torch_installed_variant.json` | last successful `cpu` / `cu128` selection |
+| `.torch_installed_variant.json` | last successful `cpu` / `cu121` selection |
 | `.torch_broken_variants.json` | Torch variants that automatic selection should skip |
 | `.llama_install_checkpoint.json` | llama.cpp installation stage |
 | `.llama_installed_backend.json` | last successful llama.cpp backend |
@@ -835,7 +825,7 @@ After preflight, `main()` calls `updater.check_startup_health()`:
 | `python/xtts_env/Quarantine/` | temporary isolation for deletion candidates |
 | `logs/recovery_pip_output.log` | complete package-recovery pip log |
 | `logs/startup_recovery_error.log` | traceback from startup preflight/recovery failures |
-| `%TEMP%/XTTS Studio.lock` | fallback single-instance lock containing the PID |
+| `%TEMP%/XTTS Studio.lock` | persistent fallback single-instance lock file |
 
 Do not delete a checkpoint file during an active installation: it is needed for resume and interrupted-stage diagnostics. Do not remove the lock file while an XTTS Studio process is actually running.
 
@@ -879,7 +869,7 @@ Check the path. Cyrillic characters and some unusual symbols break parts of the 
 
 ### “XTTS Studio is already running” appears
 
-Check the tray and Task Manager first. If no process is actually running, the fallback lock may have survived an abnormal exit; only then remove `%TEMP%/XTTS Studio.lock`. The Windows named mutex disappears automatically when its process exits.
+Check the tray and Task Manager first. If no process is actually running, the operating system releases the lock automatically; the lock file should not be deleted. The Windows named mutex disappears automatically when its process exits.
 
 ### Startup recovery failed
 
@@ -921,7 +911,7 @@ This is expected for XTTS, RVC, and local LLM. Test a short sentence, close heav
 
 ### GPU was selected, but the application fell back to CPU
 
-Check runtime verification, not only wheel installation. Torch requires `torch.cuda.is_available() == True`; a llama.cpp GPU backend must actually open a GGUF model with `n_gpu_layers=-1`. A failed variant is marked broken so it is not selected automatically again.
+Check runtime verification, not only wheel installation: Torch runs a CUDA operation; llama.cpp checks GPU-offload support and opens a GGUF model with `n_gpu_layers=-1` only when one is available. Neither check measures the actual number of GPU layers. Failures roll back without silently switching to CPU.
 
 ### Torch or llama.cpp installation was interrupted
 
@@ -962,8 +952,8 @@ Code is separated by responsibility:
 | `engine/gui/` | main window and user-facing panels |
 | `engine/env_core/__init__.py` | public system-environment facade |
 | `engine/env_core/cpu_gpu.py` | CPU flags and GPU vendor/CUDA/VRAM detection |
-| `engine/env_core/torch_setup.py` | Torch install, resume, verification, and CPU fallback |
-| `engine/env_core/llama_setup.py` | CPU/CUDA/Vulkan selection, smoke test, and llama.cpp fallback |
+| `engine/env_core/torch_setup.py` | Torch install, resume, and verification |
+| `engine/env_core/llama_setup.py` | CPU/CUDA/Vulkan selection and llama.cpp verification |
 | `engine/env_core/rvc_setup.py` | Windows-safe `rvc-python`/fairseq installation |
 | `engine/env_core/diagnostics.py` | isolated probes, cache, quarantine, and recovery |
 | `engine/reference_processor.py` | reference preparation and SNR |

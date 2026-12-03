@@ -31,5 +31,5 @@ def test_pickle_diskcache_dependency_is_absent():
 
 
 def test_cuda_baseline_is_current():
-    assert torch_setup.TORCH_MIN_CUDA == (12, 8)
-    assert "cu128" in torch_setup._TORCH_INDEX_URLS
+    assert torch_setup.TORCH_MIN_CUDA == (12, 1)
+    assert torch_setup.TORCH_CUDA_VARIANT == "cu121"

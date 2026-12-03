@@ -248,9 +248,27 @@ class TextNormalizer:
 
         return re.sub(r"\b(\d{1,2}):(\d{1,2})\b", repl, text)
 
-    def normalize(self, text: str) -> str:
+    def normalize(self, text: str, language: str = "ru") -> str:
         if not text:
             return ""
+
+        # Russian inflection and abbreviation rules must not be applied to
+        # English narration. Keep punctuation and symbols for pronunciation
+        # rules, which run before the final character filter.
+        if language != "ru":
+            text = re.sub(r"\s+", " ", text).strip()
+            if language == "en":
+                text = re.sub(r"(\d+)\s*%", r"\1 percent", text)
+                text = re.sub(
+                    r"\b\d+(?:\.\d+)?\b",
+                    lambda m: num2words(m.group(), lang="en"),
+                    text,
+                )
+            # Other languages have no verified normalization rules yet. Pass
+            # through rather than incorrectly pronouncing every number in Russian.
+            if text and text[-1] not in ".!?":
+                text += "."
+            return text
 
         # =========================
         # BASIC CLEANUP
@@ -389,7 +407,7 @@ class TextNormalizer:
             text += "."
         return text
 
-    def safe_character_filter(self, text: str) -> str:
+    def safe_character_filter(self, text: str, finalize: bool = True) -> str:
         """
         Вынесено из normalize(), чтобы вызываться ПОСЛЕ word_replacer.apply() —
         иначе словарь не находит C++/C#/км/ч, т.к. +, #, / уже выброшены.
@@ -400,7 +418,8 @@ class TextNormalizer:
             text,
         )
         text = text.strip()
-        text = re.sub(r"[.,]+$", "", text)
-        if text and text[-1] not in ".!?":
-            text += "."
+        if finalize:
+            text = re.sub(r"[.,]+$", "", text)
+            if text and text[-1] not in ".!?":
+                text += "."
         return text

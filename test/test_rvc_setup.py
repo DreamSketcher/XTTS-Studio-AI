@@ -27,15 +27,10 @@ def tmp_env(tmp_path, monkeypatch):
 
 class TestBuildConstraints:
     def test_build_with_installed(self, tmp_env, monkeypatch):
-        # мок importlib.metadata.version
-        def fake_version(name):
-            if name.lower() == "torch":
-                return "2.11.0+cu128"
-            if name.lower() == "numpy":
-                return "1.26.4"
-            raise Exception("not installed")
-
-        monkeypatch.setattr("importlib.metadata.version", fake_version)
+        for name, version in (("torch", "2.11.0+cu128"), ("numpy", "1.26.4")):
+            dist = tmp_env["site"] / f"{name}-{version}.dist-info"
+            dist.mkdir()
+            (dist / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n")
 
         frozen = {
             "torch": "torch==2.11.0",
@@ -51,24 +46,15 @@ class TestBuildConstraints:
 
 class TestDetectTorchVariant:
     def test_from_metadata(self, tmp_env, monkeypatch):
-        def fake_version(name):
-            if name == "torch":
-                return "2.11.0+cu128"
-            raise Exception()
-
-        monkeypatch.setattr("importlib.metadata.version", fake_version)
-
-        variant = rvc._detect_installed_torch_variant(tmp_env["site"])
-        assert variant == "cu128"
-
-        def fake_version_cpu(name):
-            if name == "torch":
-                return "2.11.0+cpu"
-            raise Exception()
-
-        monkeypatch.setattr("importlib.metadata.version", fake_version_cpu)
-        variant2 = rvc._detect_installed_torch_variant(tmp_env["site"])
-        assert variant2 == "cpu"
+        dist = tmp_env["site"] / "torch-2.11.0.dist-info"
+        dist.mkdir()
+        metadata = dist / "METADATA"
+        metadata.write_text("Name: torch\nVersion: 2.11.0+cu128\n")
+        assert rvc._detect_installed_torch_variant(tmp_env["site"]) == "cu128"
+        metadata.write_text("Name: torch\nVersion: 2.2.2+cu121\n")
+        assert rvc._detect_installed_torch_variant(tmp_env["site"]) == "cu121"
+        metadata.write_text("Name: torch\nVersion: 2.2.2+cpu\n")
+        assert rvc._detect_installed_torch_variant(tmp_env["site"]) == "cpu"
 
     def test_not_installed(self, tmp_env, monkeypatch):
         monkeypatch.setattr(
@@ -180,7 +166,7 @@ class TestInstallWithRetry:
 class TestRvcStatus:
     def test_installed(self, monkeypatch):
         def fake_run(*a, **kw):
-            return MagicMock(returncode=0, stdout="OK", stderr="")
+            return MagicMock(returncode=0, stdout="RVC_OK", stderr="")
 
         monkeypatch.setattr(rvc.subprocess, "run", fake_run)
 
@@ -189,7 +175,7 @@ class TestRvcStatus:
 
     def test_not_installed(self, monkeypatch):
         def fake_run(*a, **kw):
-            return MagicMock(returncode=1, stdout="FAIL=No module", stderr="")
+            return MagicMock(returncode=1, stdout="RVC_FAIL=No module", stderr="")
 
         monkeypatch.setattr(rvc.subprocess, "run", fake_run)
 

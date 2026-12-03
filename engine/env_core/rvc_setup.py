@@ -34,53 +34,31 @@ def _build_rvc_constraints(frozen_reqs: dict, site_packages: str) -> list:
     """
     import importlib.metadata as ilm
 
-    def _installed_ver(name: str):
-        # importlib.metadata нормализует имена, но перестрахуемся по
-        # вариантам разделителей (torchaudio / torch-audio и т.п.).
-        for cand in {name, name.replace("-", "_"), name.replace("_", "-")}:
-            try:
-                return ilm.version(cand)
-            except Exception:
-                continue
-        return None
+    def normalize(name):
+        return re.sub(r"[-_.]+", "-", name).lower()
 
-    prev_path = list(sys.path)
-    # SITE_PACKAGES должен проверяться в первую очередь, чтобы версия бралась
-    # именно из целевого окружения, а не из интерпретатора, которым запущен pip.
-    sys.path.insert(0, site_packages)
-    lines = []
-    try:
-        for name, spec in frozen_reqs.items():
-            ver = _installed_ver(name)
-            if ver:
-                # Пиним ровно к установленной сборке (с суффиксом +cu128/+cpu).
-                lines.append(f"{name}=={ver}")
-            else:
-                # Пакет ещё не стоит — оставляем как в requirements.txt,
-                # чтобы свежая установка взяла именно ту версию, что в проекте.
-                lines.append(spec)
-    finally:
-        sys.path[:] = prev_path
-    return lines
+    installed = {}
+    for dist in ilm.distributions(path=[str(site_packages)]):
+        name = dist.metadata.get("Name")
+        if name:
+            installed[normalize(name)] = dist.version
+    return [
+        f"{name}=={installed[normalize(name)]}" if normalize(name) in installed else spec
+        for name, spec in frozen_reqs.items()
+    ]
 
 
 def _detect_installed_torch_variant(site_packages: str):
-    """Возвращает установленную сборку torch ('cu128'/'cpu') или None."""
+    """Read only target metadata, never an unrelated host Python installation."""
     import importlib.metadata as ilm
 
-    prev = list(sys.path)
-    sys.path.insert(0, site_packages)
-    installed = None
-    try:
-        try:
-            installed = ilm.version("torch")
-        except Exception:
-            installed = None
-    finally:
-        sys.path[:] = prev
-    if not installed:
-        return None
-    return "cu128" if "+cu" in installed else "cpu"
+    for dist in ilm.distributions(path=[str(site_packages)]):
+        if (dist.metadata.get("Name") or "").lower() != "torch":
+            continue
+        installed = dist.version
+        match = re.search(r"\+(cu\d+)", installed.lower())
+        return match.group(1) if match else "cpu"
+    return None
 
 
 def _fallback_cuda_available() -> bool:
@@ -135,6 +113,8 @@ def detect_torch_build(site_packages: str):
 
     installed = _detect_installed_torch_variant(site_packages)
     if installed:
+        if installed not in _TORCH_INDEX_URLS:
+            raise RuntimeError(f"Неизвестная сборка torch: {installed}")
         return (installed, _TORCH_INDEX_URLS[installed])
 
     # torch ещё не стоит — делегируем выбор базовому установщику torch.
@@ -147,10 +127,8 @@ def detect_torch_build(site_packages: str):
     except Exception:
         pass
 
-    # Запасной вариант, если модули torch_setup недоступны.
-    if _fallback_cuda_available():
-        return ("cu128", _TORCH_INDEX_URLS["cu128"])
-    return ("cpu", _TORCH_INDEX_URLS["cpu"])
+    # Never guess a CUDA index when selection fails.
+    raise RuntimeError("Не удалось определить совместимую сборку torch для RVC")
 
 
 def _run_pip_capture(cmd, env, progress_cb=None):
@@ -178,16 +156,17 @@ def _run_pip_capture(cmd, env, progress_cb=None):
     return proc.returncode, "\n".join(buf)
 
 
-def _read_requires_dist(dist_name: str) -> list:
+def _read_requires_dist(dist_name: str, site_packages=None) -> list:
     """Читает Requires-Dist из установленного dist-info пакета dist_name."""
+    site_packages = site_packages or SITE_PACKAGES
     dist_info_dirs = [
         d
-        for d in os.listdir(SITE_PACKAGES)
+        for d in os.listdir(site_packages)
         if d.lower().startswith(dist_name.lower() + "-") and d.endswith(".dist-info")
     ]
     if not dist_info_dirs:
         return []
-    metadata_path = os.path.join(SITE_PACKAGES, sorted(dist_info_dirs)[-1], "METADATA")
+    metadata_path = os.path.join(site_packages, sorted(dist_info_dirs)[-1], "METADATA")
     deps = []
     try:
         with open(metadata_path, "r", encoding="utf-8") as f:
@@ -229,39 +208,98 @@ def _install_with_retry(cmd, env, progress_cb=None):
     return rc, output
 
 
-def rvc_status() -> dict:
-    """Проверяет работоспособность rvc-python в отдельном процессе."""
-    probe_script = (
-        """import sys
+def rvc_status(site_packages=None) -> dict:
+    """Probe the actual target, never a host/environment fallback."""
+    target = site_packages or SITE_PACKAGES
+    probe = """import os, sys
+sys.path.insert(0, sys.argv[1])
 try:
-    sys.path.insert(0, r'%s')
-    from rvc_python.infer import RVCInference
-    print('OK')
+    import rvc_python.infer as module
+    if os.path.commonpath([os.path.realpath(sys.argv[1]), os.path.realpath(module.__file__)]) != os.path.realpath(sys.argv[1]):
+        raise RuntimeError('rvc_python импортирован вне целевого окружения')
+    assert module.RVCInference
+    print('RVC_OK')
 except Exception as e:
-    print('FAIL=' + str(e))
+    print('RVC_FAIL=' + str(e))
 """
-        % SITE_PACKAGES
-    )
     try:
         proc = subprocess.run(
-            [PYTHON_EXE, "-c", probe_script],
-            capture_output=True,
-            text=True,
-            timeout=15,
+            [PYTHON_EXE, "-c", probe, target], capture_output=True, text=True, timeout=90
         )
-        out = proc.stdout or ""
-        if "OK" in out:
+        lines = (proc.stdout or "").splitlines()
+        if proc.returncode == 0 and "RVC_OK" in lines:
             return {"installed": True, "error": None}
-        return {"installed": False, "error": out.strip() or "не импортируется"}
-    except Exception as e:
-        return {"installed": False, "error": str(e)}
+        error = next((line[9:] for line in lines if line.startswith("RVC_FAIL=")), None)
+        return {
+            "installed": False,
+            "error": error or (proc.stderr or proc.stdout or "не импортируется").strip(),
+        }
+    except Exception as exc:
+        return {"installed": False, "error": str(exc)}
 
 
-def install_rvc(progress_cb=None) -> dict:
+def _baseline_versions(site_packages, requirements):
+    """Collect versions of already installed pinned distributions in this target only."""
+    from engine.env_core._metadata import target_distributions
+
+    normalize = lambda name: re.sub(r"[-_.]+", "-", name).lower()  # noqa: E731
+    pinned = {normalize(name) for name, spec in requirements.items() if "==" in spec}
+    result = {}
+    if not os.path.isdir(site_packages):
+        return result
+    for dist in target_distributions(site_packages):
+        name = dist.metadata.get("Name")
+        if name and normalize(name) in pinned:
+            result.setdefault(normalize(name), []).append(dist.version)
+    return {name: tuple(sorted(versions)) for name, versions in result.items()}
+
+
+def install_rvc(progress_cb=None, *, _lock_held=False) -> dict:
+    from engine.install_lock import installation
+    from engine.staged_install import staged_install
+    from engine.env_core.torch_setup import torch_status
+    from engine.env_core.diagnostics import parse_requirements_txt
+
+    with installation("rvc", already_held=_lock_held):
+        from engine.install_transaction import EnvironmentTransaction
+
+        EnvironmentTransaction(SITE_PACKAGES).recover()
+        before = torch_status()
+        requirements = parse_requirements_txt()
+        baseline = _baseline_versions(SITE_PACKAGES, requirements)
+
+        def verify(target, _result):
+            after_baseline = _baseline_versions(target, requirements)
+            changed = [
+                name for name, versions in baseline.items() if after_baseline.get(name) != versions
+            ]
+            if changed:
+                raise RuntimeError(
+                    "Установка RVC изменила версии базовых пакетов: " + ", ".join(sorted(changed))
+                )
+
+            status = rvc_status(target)
+            if not status.get("installed"):
+                raise RuntimeError(f"RVC не прошёл проверку: {status.get('error')}")
+            if before.get("installed"):
+                after = torch_status(target)
+                fields = ("version", "torchaudio_version", "torchvision_version", "cuda_runtime")
+                if not after.get("installed") or any(before.get(k) != after.get(k) for k in fields):
+                    raise RuntimeError("Установка RVC изменила или повредила рабочий PyTorch")
+                if before.get("cuda_kernel_ok") and not after.get("cuda_kernel_ok"):
+                    raise RuntimeError("После установки RVC проверка CUDA больше не проходит")
+
+        return staged_install(
+            SITE_PACKAGES, lambda stage: _install_rvc(progress_cb, stage), verify, progress_cb
+        )
+
+
+def _install_rvc(progress_cb=None, site_packages=None) -> dict:
     """
     Устанавливает пакет rvc-python во встроенное окружение site-packages.
     На Windows автоматически обходит проблему компиляции fairseq, устанавливая prebuilt wheel.
     """
+    site_packages = site_packages or SITE_PACKAGES
     from engine.env_core.diagnostics import (
         _read_pip_output,
         clear_diagnostics_cache,
@@ -287,7 +325,7 @@ def install_rvc(progress_cb=None) -> dict:
     # Принудительно очищаем кэш перед установкой (только если нет активной установки/восстановления)
     if _can_clear_diagnostics_cache():
         clear_diagnostics_cache()
-    uninstall_rvc(progress_cb)
+    _uninstall_rvc(progress_cb, site_packages)
 
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
@@ -299,13 +337,13 @@ def install_rvc(progress_cb=None) -> dict:
     env["PIP_CACHE_DIR"] = PORTABLE_CACHE_DIR
     # pip при install --target не считает пакеты, уже лежащие в целевой папке,
     # "установленными" — он ориентируется на sys.path интерпретатора, которым
-    # его вызвали, а SITE_PACKAGES туда не входит (используется отдельный
+    # его вызвали, а site_packages туда не входит (используется отдельный
     # PYTHON_EXE, не сам интерпретатор venv). Из-за этого любая транзитивная
     # ссылка на torch/torchaudio/librosa заставляла pip качать их заново,
-    # хотя они уже стоят. Добавляем SITE_PACKAGES в PYTHONPATH, чтобы pip
+    # хотя они уже стоят. Добавляем site_packages в PYTHONPATH, чтобы pip
     # увидел уже установленные пакеты через sys.path и не трогал их.
     existing_pythonpath = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = SITE_PACKAGES + (
+    env["PYTHONPATH"] = site_packages + (
         os.pathsep + existing_pythonpath if existing_pythonpath else ""
     )
 
@@ -327,7 +365,8 @@ def install_rvc(progress_cb=None) -> dict:
         "install",
         numpy_spec,
         "--target",
-        SITE_PACKAGES,
+        site_packages,
+        "--upgrade",
         "--force-reinstall",
         "--no-deps",
         # Без --no-cache-dir: pip возьмёт уже скачанный wheel из
@@ -376,7 +415,7 @@ def install_rvc(progress_cb=None) -> dict:
                 "install",
                 wheel_url,
                 "--target",
-                SITE_PACKAGES,
+                site_packages,
                 "--upgrade",
                 "--no-deps",
                 # Без --no-cache-dir: повторная установка того же wheel
@@ -439,7 +478,7 @@ def install_rvc(progress_cb=None) -> dict:
         "install",
         "rvc-python",
         "--target",
-        SITE_PACKAGES,
+        site_packages,
         "--upgrade",
         "--no-deps",
     ]
@@ -467,12 +506,12 @@ def install_rvc(progress_cb=None) -> dict:
     try:
         dist_info_dirs = [
             d
-            for d in os.listdir(SITE_PACKAGES)
+            for d in os.listdir(site_packages)
             if d.lower().startswith("rvc_python-") and d.endswith(".dist-info")
         ]
         if not dist_info_dirs:
             raise FileNotFoundError("dist-info для rvc_python не найден после установки")
-        metadata_path = os.path.join(SITE_PACKAGES, sorted(dist_info_dirs)[-1], "METADATA")
+        metadata_path = os.path.join(site_packages, sorted(dist_info_dirs)[-1], "METADATA")
         with open(metadata_path, "r", encoding="utf-8") as f:
             metadata_text = f.read()
         for line in metadata_text.splitlines():
@@ -538,7 +577,7 @@ def install_rvc(progress_cb=None) -> dict:
             "install",
             fairseq_spec,
             "--target",
-            SITE_PACKAGES,
+            site_packages,
             "--upgrade",
             "--no-deps",
         ]
@@ -581,7 +620,7 @@ def install_rvc(progress_cb=None) -> dict:
     # ставим отдельно с --no-deps (его реальные зависимости regex/tabulate/
     # colorama уже есть в базовом окружении и dataclasses не требуют).
     try:
-        fairseq_reqs = _read_requires_dist("fairseq")
+        fairseq_reqs = _read_requires_dist("fairseq", site_packages)
     except Exception:
         fairseq_reqs = []
     sacrebleu_needed = False
@@ -610,19 +649,19 @@ def install_rvc(progress_cb=None) -> dict:
             "install",
             *specs,
             "--target",
-            SITE_PACKAGES,
+            site_packages,
             "--upgrade",
         ]
-        torch_build, torch_index = detect_torch_build(SITE_PACKAGES)
+        torch_build, torch_index = detect_torch_build(site_packages)
         if torch_index:
             cmd.extend(["--extra-index-url", torch_index])
         constraints_path = os.path.join(PORTABLE_TEMP_DIR, "rvc_constraints.txt")
-        constraint_lines = _build_rvc_constraints(frozen_reqs, SITE_PACKAGES)
+        constraint_lines = _build_rvc_constraints(frozen_reqs, site_packages)
         with open(constraints_path, "w", encoding="utf-8") as f:
             f.write("\n".join(constraint_lines) + "\n")
         cmd.extend(["--constraint", constraints_path])
         emit(f"Команда установки зависимостей fairseq: {' '.join(cmd)}")
-        rc, _ = _install_with_retry(cmd, env, progress_cb)
+        rc, _ = _run_pip_capture(cmd, env, progress_cb)
         return rc
 
     if core_fairseq_deps:
@@ -646,7 +685,7 @@ def install_rvc(progress_cb=None) -> dict:
         # зависимостей (прежде всего portalocker) — и импорт rvc_python
         # (через fairseq→sacrebleu) падал с «No module named 'portalocker'».
         try:
-            sacrebleu_reqs = _read_requires_dist("sacrebleu")
+            sacrebleu_reqs = _read_requires_dist("sacrebleu", site_packages)
         except Exception:
             sacrebleu_reqs = []
         sacrebleu_deps = []
@@ -688,7 +727,7 @@ def install_rvc(progress_cb=None) -> dict:
             "-r",
             deps_file_path,
             "--target",
-            SITE_PACKAGES,
+            site_packages,
             "--upgrade",
             # Без --no-cache-dir: при повторных попытках уже скачанные
             # av/faiss-cpu/torchcrepe и т.п. возьмутся из PIP_CACHE_DIR.
@@ -701,7 +740,7 @@ def install_rvc(progress_cb=None) -> dict:
         # всегда и согласован с базовой установкой, чтобы RVC-путь и
         # первичная установка резолвили одну и ту же сборку без ручного
         # переключения.
-        torch_build, torch_index = detect_torch_build(SITE_PACKAGES)
+        torch_build, torch_index = detect_torch_build(site_packages)
         if torch_index:
             cmd_deps.extend(["--extra-index-url", torch_index])
         # Динамический constraint вместо статического requirements.txt:
@@ -711,7 +750,7 @@ def install_rvc(progress_cb=None) -> dict:
         # выбирается кодом — поэтому уже стоящий torch считается
         # удовлетворённым и больше не перетягивается (не будет 2.7 ГБ).
         constraints_path = os.path.join(PORTABLE_TEMP_DIR, "rvc_constraints.txt")
-        constraint_lines = _build_rvc_constraints(frozen_reqs, SITE_PACKAGES)
+        constraint_lines = _build_rvc_constraints(frozen_reqs, site_packages)
         with open(constraints_path, "w", encoding="utf-8") as f:
             f.write("\n".join(constraint_lines) + "\n")
         emit(
@@ -722,10 +761,8 @@ def install_rvc(progress_cb=None) -> dict:
         cmd_deps.extend(["--constraint", constraints_path])
         emit(f"Команда установки зависимостей RVC: {' '.join(cmd_deps)}")
 
-        # Запуск с отказоустойчивостью к блокировкам файлов Windows:
-        # _install_with_retry при PermissionError (WinError 5) повторяет
-        # БЕЗ --upgrade, чтобы не трогать залоченные .pyd запущенного приложения.
-        rc, _ = _install_with_retry(cmd_deps, env, progress_cb)
+        # Ошибка установки прерывает транзакцию; повтор без --upgrade небезопасен.
+        rc, _ = _run_pip_capture(cmd_deps, env, progress_cb)
         if rc != 0:
             if _can_clear_diagnostics_cache():
                 clear_diagnostics_cache()
@@ -747,13 +784,14 @@ def install_rvc(progress_cb=None) -> dict:
         "-m",
         "pip",
         "install",
-        "PyYAML",
+        frozen_reqs.get("pyyaml", "PyYAML"),
         "--target",
-        SITE_PACKAGES,
+        site_packages,
+        "--upgrade",
         "--force-reinstall",
         "--no-deps",
     ]
-    rc_yaml, _ = _install_with_retry(cmd_yaml, env, progress_cb)
+    rc_yaml, _ = _run_pip_capture(cmd_yaml, env, progress_cb)
     if rc_yaml != 0:
         emit("⚠️ Не удалось восстановить PyYAML — импорт rvc-python может не пройти.")
     else:
@@ -780,7 +818,7 @@ def install_rvc(progress_cb=None) -> dict:
     max_attempts = 6
     for attempt in range(max_attempts):
         emit(f"Проверяю корректность импорта rvc-python (попытка {attempt + 1})...")
-        status = rvc_status()
+        status = rvc_status(site_packages)
         if status["installed"]:
             break
         err = status.get("error", "") or ""
@@ -790,22 +828,32 @@ def install_rvc(progress_cb=None) -> dict:
             # дальше угадывать бессмысленно, пробрасываем как есть.
             break
         missing_mod = m.group(1).split(".")[0]
-        pip_pkg = _MODULE_TO_PIP.get(missing_mod, missing_mod)
-        emit(f"⚠️ Не хватает модуля '{missing_mod}' (пакет {pip_pkg}) — доустанавливаю...")
+        pip_pkg = _MODULE_TO_PIP.get(missing_mod)
+        if not pip_pkg:
+            emit(f"⚠️ Неизвестный модуль {missing_mod}: автоматическая установка остановлена.")
+            break
+        pinned_spec = frozen_reqs.get(pip_pkg.lower()) or frozen_reqs.get(
+            pip_pkg.lower().replace("-", "_")
+        )
+        if not pinned_spec or "==" not in pinned_spec:
+            emit(f"⚠️ Нет зафиксированной версии {pip_pkg}; автоматическая установка остановлена.")
+            break
+        emit(f"⚠️ Не хватает модуля '{missing_mod}' — устанавливаю {pinned_spec}...")
         cmd_missing = [
             PYTHON_EXE,
             "-m",
             "pip",
             "install",
-            pip_pkg,
+            pinned_spec,
             "--target",
-            SITE_PACKAGES,
+            site_packages,
             "--upgrade",
+            "--no-deps",
         ]
-        torch_build, torch_index = detect_torch_build(SITE_PACKAGES)
+        torch_build, torch_index = detect_torch_build(site_packages)
         if torch_index:
             cmd_missing.extend(["--extra-index-url", torch_index])
-        rc, _ = _install_with_retry(cmd_missing, env, progress_cb)
+        rc, _ = _run_pip_capture(cmd_missing, env, progress_cb)
         if rc != 0:
             emit(f"⚠️ Не удалось доустановить {pip_pkg} (rc={rc}).")
             break
@@ -822,56 +870,52 @@ def install_rvc(progress_cb=None) -> dict:
     return status
 
 
-def uninstall_rvc(progress_cb=None) -> bool:
-    from engine.logging_utils import write_log
+def _rvc_entries(site_packages):
+    if not os.path.isdir(site_packages):
+        return []
+    return [
+        name
+        for name in os.listdir(site_packages)
+        if name.lower() == "rvc_python"
+        or re.fullmatch(
+            r"rvc[-_]python[-_][0-9][a-z0-9_.+!-]*\.(?:dist|egg)-info",
+            name,
+            re.IGNORECASE,
+        )
+    ]
 
-    def emit(line):
-        write_log(line)
-        if progress_cb:
-            progress_cb(line)
 
-    emit(
-        "Удаляю rvc-python и возможные хвосты от предыдущих попыток установки (fairseq и его зависимости)..."
-    )
-    if not os.path.isdir(SITE_PACKAGES):
+def uninstall_rvc(progress_cb=None, *, _lock_held=False) -> bool:
+    from engine.install_lock import installation
+    from engine.staged_install import staged_install
+    from engine.install_transaction import EnvironmentTransaction
+
+    with installation("rvc uninstall", already_held=_lock_held):
+        EnvironmentTransaction(SITE_PACKAGES).recover()
+        if not _rvc_entries(SITE_PACKAGES):
+            return True
+
+        def verify(target, _):
+            if _rvc_entries(target):
+                raise RuntimeError("Файлы RVC не удалены")
+
+        staged_install(
+            SITE_PACKAGES, lambda stage: _uninstall_rvc(progress_cb, stage), verify, progress_cb
+        )
         return True
 
-    # rvc_python/rvc-python, а также fairseq и типичные зависимости fairseq,
-    # которые могли протащиться при установке без --no-deps в прошлый раз
-    # и остаться в site-packages даже после удаления самого rvc-python.
-    prefixes = (
-        "rvc_python",
-        "rvc-python",
-        "fairseq",
-        "omegaconf",
-        "omegaconf-",
-        "hydra_core",
-        "hydra-core",
-        "antlr4",
-        "sacrebleu",
-        "bitarray",
-        "dataclasses",
-        # НЕ удаляем portalocker: это НЕ пакет RVC, а общая зависимость
-        # (её тянет sacrebleu ← fairseq ← rvc_python, и она же нужна TTS).
-        # Раньше uninstall_rvc вытирал portalocker, из-за чего импорт
-        # rvc_python падал с «No module named 'portalocker'», а после
-        # установки RVC ломался ещё и TTS (его глубокая проверка тоже
-        # требует portalocker). Оставляем его на месте как разделяемый пакет.
-        "av-",  # dist-info/egg-info от предыдущих ручных попыток
-        "faiss",
-        "faiss_cpu",
-        "faiss-cpu",
-    )
-    for name in os.listdir(SITE_PACKAGES):
-        low = name.lower()
-        if low.startswith(prefixes) or low == "av":
-            full = os.path.join(SITE_PACKAGES, name)
-            try:
-                if os.path.isdir(full):
-                    shutil.rmtree(full, ignore_errors=True)
-                elif os.path.isfile(full):
-                    os.remove(full)
-            except Exception:
-                pass
-    emit("✅ rvc-python и сопутствующие хвосты удалены.")
+
+def _uninstall_rvc(progress_cb=None, site_packages=None) -> bool:
+    """Remove only RVC's own package; shared fairseq, hydra, av etc. are retained."""
+    site_packages = site_packages or SITE_PACKAGES
+    if not os.path.isdir(site_packages):
+        return True
+    for name in _rvc_entries(site_packages):
+        full = os.path.join(site_packages, name)
+        if os.path.isdir(full):
+            shutil.rmtree(full)
+        else:
+            os.remove(full)
+    if progress_cb:
+        progress_cb("RVC удалён из копии; общие зависимости сохранены.")
     return True

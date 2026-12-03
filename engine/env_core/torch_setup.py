@@ -7,6 +7,7 @@ import sys
 import json
 import subprocess
 import time
+import threading
 from typing import Optional
 from engine.env_core.cpu_gpu import detect_gpu
 
@@ -23,9 +24,14 @@ TORCH_VERSION = "2.2.2"
 TORCHAUDIO_VERSION = "2.2.2"
 TORCHVISION_VERSION = "0.17.2"
 
-TORCH_MIN_CUDA = (12, 8)
+# PyTorch 2.2.2 has official Windows/Linux wheels for CUDA 11.8 and 12.1,
+# not 12.8. Do not change the frozen ML stack without XTTS/RVC validation.
+TORCH_MIN_CUDA = (12, 1)
+TORCH_CUDA_VARIANT = "cu121"
 
 _TORCH_INDEX_URLS = {
+    "cu121": "https://download.pytorch.org/whl/cu121",
+    # Existing newer installations can still be identified during recovery.
     "cu128": "https://download.pytorch.org/whl/cu128",
     "cpu": "https://download.pytorch.org/whl/cpu",
 }
@@ -115,29 +121,15 @@ def _parse_cuda_version(cuda_version: str):
 
 
 def _pick_torch_variant(gpu_info: dict) -> tuple:
-    try:
-        from engine.settings_store import load_settings
+    from engine.settings_store import load_settings
 
-        pref = load_settings().get("torch_device_preference")
-        if pref == "cpu":
-            return ("cpu", _TORCH_INDEX_URLS["cpu"])
-        elif pref == "gpu":
-            broken = get_broken_torch_variants()
-            if "cu128" not in broken:
-                return ("cu128", _TORCH_INDEX_URLS["cu128"])
-    except Exception:
-        pass
-
-    vendor = (gpu_info or {}).get("vendor", "unknown")
-    cuda_version = (gpu_info or {}).get("cuda_version")
-    broken = get_broken_torch_variants()
-
-    if vendor == "nvidia" and cuda_version:
-        parsed = _parse_cuda_version(cuda_version)
-        if parsed and parsed >= TORCH_MIN_CUDA and "cu128" not in broken:
-            return ("cu128", _TORCH_INDEX_URLS["cu128"])
-
-    return ("cpu", _TORCH_INDEX_URLS["cpu"])
+    if load_settings().get("torch_device_preference") == "cpu":
+        return "cpu", _TORCH_INDEX_URLS["cpu"]
+    gpu = gpu_info or {}
+    reported = _parse_cuda_version(gpu.get("cuda_version"))
+    if gpu.get("vendor") == "nvidia" and reported and reported >= TORCH_MIN_CUDA:
+        return TORCH_CUDA_VARIANT, _TORCH_INDEX_URLS[TORCH_CUDA_VARIANT]
+    return "cpu", _TORCH_INDEX_URLS["cpu"]
 
 
 def _clean_previous_torch_install(progress_cb=None) -> list:
@@ -190,291 +182,337 @@ def _build_torch_install_cmd(index_url: str, site_packages: str) -> list:
         "--target",
         site_packages,
         "--upgrade",
-        "--no-deps",
+        "--constraint",
+        os.path.join(PROJECT_ROOT, "requirements.txt"),
     ]
 
 
-def torch_status() -> dict:
-    probe_script = """import sys
+def torch_status(site_packages: str = None) -> dict:
+    # A subprocess prevents an already imported torch from masking replacement.
+    probe = r"""import sys, json, os
+sys.path.insert(0, sys.argv[1])
+result = {'installed': False, 'cuda_available': False, 'error': None}
 try:
-    import torch
-    print('OK=' + torch.__file__)
-    print('VERSION=' + torch.__version__)
-    try:
-        print('CUDA_AVAILABLE=' + str(torch.cuda.is_available()))
-    except Exception as e:
-        print('CUDA_AVAILABLE=ERROR:' + str(e))
-except ImportError as e:
-    print('FAIL=' + str(e))
-"""
-    probes = [
-        ("import sys; sys.path.insert(0, r'%s')\n" % SITE_PACKAGES) + probe_script,
-        probe_script,
-    ]
-    last_error = ""
-    for probe in probes:
+    import torch, torchaudio, torchvision
+    target = os.path.realpath(sys.argv[1])
+    for module in (torch, torchaudio, torchvision):
+        if os.path.commonpath([target, os.path.realpath(module.__file__)]) != target:
+            raise RuntimeError(module.__name__ + ' импортирован вне целевого окружения: ' + str(module.__file__))
+    result.update(installed=True, path=torch.__file__, version=torch.__version__,
+                  torchaudio_version=torchaudio.__version__, torchvision_version=torchvision.__version__,
+                  cuda_runtime=torch.version.cuda, cuda_available=torch.cuda.is_available())
+    if result['cuda_available']:
+        result['gpu_name'] = torch.cuda.get_device_name(0)
+        result['compute_capability'] = list(torch.cuda.get_device_capability(0))
+        result['architectures'] = torch.cuda.get_arch_list()
         try:
-            proc = subprocess.run(
-                [PYTHON_EXE, "-c", probe],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            out = proc.stdout or ""
-            if "OK=" in out:
-                fields = dict(
-                    line.split("=", 1) for line in out.strip().splitlines() if "=" in line
-                )
-                return {
-                    "installed": True,
-                    "path": fields.get("OK"),
-                    "version": fields.get("VERSION"),
-                    "cuda_available": fields.get("CUDA_AVAILABLE", "").strip() == "True",
-                    "error": None,
-                }
-            err = (proc.stderr or "").strip()
-            if proc.returncode < 0:
-                err = f"процесс завершён аварийно (код {proc.returncode}) — {err}"
-            last_error = err or out.strip() or f"exit code {proc.returncode}"
-        except subprocess.TimeoutExpired:
-            last_error = "проверка не уложилась в таймаут"
+            x = torch.ones(1, device='cuda') + 1
+            torch.cuda.synchronize()
+            result['cuda_kernel_ok'] = x.item() == 2
         except Exception as e:
-            last_error = str(e)
+            result['cuda_kernel_ok'] = False
+            result['cuda_error'] = str(e)
+except Exception as e:
+    result['error'] = str(e)
+print('TORCH_STATUS=' + json.dumps(result))
+"""
+    try:
+        proc = subprocess.run(
+            [PYTHON_EXE, "-c", probe, site_packages or SITE_PACKAGES],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        for line in (proc.stdout or "").splitlines():
+            if line.startswith("TORCH_STATUS="):
+                status = json.loads(line[len("TORCH_STATUS=") :])
+                versions = {
+                    "version": TORCH_VERSION,
+                    "torchaudio_version": TORCHAUDIO_VERSION,
+                    "torchvision_version": TORCHVISION_VERSION,
+                }
+                status["versions_match"] = bool(status.get("installed")) and all(
+                    str(status.get(key, "")).split("+")[0] == version
+                    for key, version in versions.items()
+                )
+                return status
+        error = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+    except Exception as exc:
+        error = str(exc)
     return {
         "installed": False,
         "path": None,
         "version": None,
         "cuda_available": False,
-        "error": last_error,
+        "error": error,
     }
 
 
-def install_torch(progress_cb=None, resume: bool = False, variant: str = None) -> dict:
-    from engine.env_core.diagnostics import _read_pip_output
+_install_guard = threading.Lock()
+_cancel_requested = threading.Event()
 
-    # Импортируем функции лока установки для предотвращения одновременных установок
-    try:
-        from engine.gui.env_settings import (
-            _acquire_install_lock,
-            _release_install_lock,
-            _get_current_install_type,
-        )
-    except ImportError:
 
-        def _acquire_install_lock(install_type):
-            return True
+def _clean_staged_torch(stage):
+    """Remove old torch family from the disposable copy, not unrelated torchcrepe etc."""
+    import shutil
 
-        def _release_install_lock():
-            pass
+    for name in os.listdir(stage):
+        lower = name.lower()
+        if not any(
+            lower == pkg or lower.startswith(pkg + "-") or lower.startswith(pkg + ".")
+            for pkg in ("torch", "torchaudio", "torchvision", "torchgen", "functorch")
+        ):
+            continue
+        path = os.path.join(stage, name)
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
 
-        def _get_current_install_type():
-            return "unknown"
 
-    def emit(line):
-        if progress_cb:
-            progress_cb(line)
-
-    # ── ЛОК УСТАНОВКИ: предотвращаем одновременные pip install ──
-    install_type = f"torch:{variant or 'auto'}"
-    if not _acquire_install_lock(install_type):
-        emit(
-            f"❌ Уже выполняется другая установка ({_get_current_install_type()}). Дождитесь её завершения."
-        )
-        raise RuntimeError(f"Установка отменена: уже выполняется {_get_current_install_type()}")
-
-    checkpoint = load_torch_checkpoint()
-    is_resume = resume and checkpoint.get("stage") not in (None, "", "done")
-
-    gpu = detect_gpu()
-
-    if variant == "cu128" and gpu.get("vendor") != "nvidia":
-        emit(
-            "⚠️ Внимание: затребована установка GPU-версии (CUDA), но ваша видеокарта не является NVIDIA."
-        )
-        emit("Установка CUDA невозможна. Принудительно переключаюсь на стабильный вариант: CPU.")
-        variant = "cpu"
-        index_url = _TORCH_INDEX_URLS["cpu"]
-
-    if is_resume:
-        variant = checkpoint.get("meta", {}).get("variant") or variant or "cpu"
-    if variant is None:
-        variant, index_url = _pick_torch_variant(gpu)
-    else:
-        index_url = _TORCH_INDEX_URLS.get(variant, _TORCH_INDEX_URLS["cpu"])
-
-    if gpu.get("vendor") != "unknown":
-        emit(
-            f"GPU: {gpu.get('vendor', 'unknown').upper()} {gpu.get('name', '')} "
-            f"(CUDA драйвера: {gpu.get('cuda_version') or '?'})"
-        )
-    emit(f"Вариант torch: {variant} (index: {index_url})")
-
-    if is_resume:
-        stage = checkpoint.get("stage", "unknown")
-        emit(f"Продолжаю прерванную установку torch (этап: {stage}, вариант: {variant})...")
-    else:
-        emit("Удаляю предыдущую установку torch/torchaudio/torchvision (если была)...")
-        clean_failed = _clean_previous_torch_install(progress_cb=progress_cb)
-        if clean_failed:
-            emit(
-                f"⚠️ Не удалось удалить {len(clean_failed)} элемент(ов) предыдущей установки "
-                f"(вероятно, залочены запущенным приложением): {', '.join(clean_failed)}. "
-                f"Установка продолжится — retry без --upgrade ниже подстрахует, если pip споткнётся об это же."
-            )
-        save_torch_checkpoint("cleaned", {"variant": variant, "gpu": gpu})
-
-    env = os.environ.copy()
-    env["PYTHONUNBUFFERED"] = "1"
-    os.makedirs(PORTABLE_TEMP_DIR, exist_ok=True)
-    os.makedirs(PORTABLE_CACHE_DIR, exist_ok=True)
-    env["TMPDIR"] = PORTABLE_TEMP_DIR
-    env["TEMP"] = PORTABLE_TEMP_DIR
-    env["TMP"] = PORTABLE_TEMP_DIR
-    env["PIP_CACHE_DIR"] = PORTABLE_CACHE_DIR
-
-    cmd = _build_torch_install_cmd(index_url, SITE_PACKAGES)
-    emit(f"Команда установки: {' '.join(cmd)}")
-
-    emit("Устанавливаю torch/torchaudio/torchvision (это может занять несколько минут)...")
-    save_torch_checkpoint("downloading", {"variant": variant, "gpu": gpu})
-
-    global active_proc
-
-    def _run(cmd_to_run):
-        """Запускает pip, стримит вывод в progress_cb и возвращает (код, полный_текст)."""
-        buf = []
-
-        def _cb(line):
-            buf.append(line)
-            if progress_cb:
-                progress_cb(line)
-
-        global active_proc
-        proc = subprocess.Popen(
-            cmd_to_run,
-            cwd=PROJECT_ROOT,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.PIPE,
-            bufsize=0,
-        )
-        active_proc = proc
-        try:
-            _read_pip_output(proc, _cb)
-            proc.wait()
-        finally:
-            active_proc = None
-        return proc.returncode, "\n".join(buf)
-
-    returncode, output = _run(cmd)
-
-    # Залоченные .pyd/.dll живым процессом (Windows) — pip падает при
-    # --upgrade на этапе перемещения файлов в --target (_handle_target_dir
-    # → shutil.rmtree старой версии). Повторяем без --upgrade: раз нужная
-    # версия уже фактически стоит, pip просто пропустит пакет и не тронет
-    # залоченные файлы — тот же приём, что и в rvc_setup._install_with_retry.
-    if returncode != 0 and (
-        "PermissionError" in output
-        or "WinError 5" in output
-        or "Access is denied" in output
-        or "Отказано" in output
+def _validate_torch_status(status, variant):
+    expected = {
+        "version": TORCH_VERSION,
+        "torchaudio_version": TORCHAUDIO_VERSION,
+        "torchvision_version": TORCHVISION_VERSION,
+    }
+    if not status.get("installed") or any(
+        str(status.get(k, "")).split("+")[0] != v for k, v in expected.items()
     ):
-        emit(
-            "⚠️ pip не смог перезаписать залоченные файлы (процесс запущен). "
-            "Повторяю без --upgrade — уже стоящий пакет будет пропущен."
+        raise RuntimeError(f"Проверка установленных библиотек не прошла: {status}")
+    runtime = status.get("cuda_runtime")
+    if variant == "cpu" and runtime:
+        raise RuntimeError(f"Установлен CUDA runtime вместо CPU: {runtime}")
+    if variant != "cpu" and (
+        runtime != "12.1" or not status.get("cuda_available") or not status.get("cuda_kernel_ok")
+    ):
+        raise RuntimeError(
+            f"CUDA не прошла проверку: {status}. CPU автоматически не устанавливается."
         )
-        cmd_retry = [c for c in cmd if c != "--upgrade"]
-        returncode, output = _run(cmd_retry)
-
-    if returncode != 0:
-        save_torch_checkpoint("failed", {"returncode": returncode, "variant": variant})
-        if variant != "cpu":
-            emit(
-                f"❌ Установка torch ({variant}) не удалась (код {returncode}). Перехожу на CPU-fallback..."
-            )
-            _release_install_lock()
-            return install_torch(progress_cb=progress_cb, resume=False, variant="cpu")
-        _release_install_lock()
-        raise RuntimeError(f"pip завершился с кодом {returncode}")
-
-    save_torch_checkpoint("verifying", {"variant": variant, "gpu": gpu})
-    emit("Проверяю импорт torch (в отдельном процессе)...")
-    status = torch_status()
-
-    if not status["installed"]:
-        save_torch_checkpoint("failed", {"error": status.get("error"), "variant": variant})
-        if variant != "cpu":
-            emit(
-                f"❌ torch ({variant}) установился, но не импортируется. Перехожу на CPU-fallback..."
-            )
-            mark_torch_variant_broken(variant)
-            _release_install_lock()
-            return install_torch(progress_cb=progress_cb, resume=False, variant="cpu")
-        _release_install_lock()
-        raise RuntimeError(f"Установка прошла, но импорт torch не удался: {status['error']}")
-
-    if variant != "cpu" and not status.get("cuda_available"):
-        emit(
-            f"⚠️ torch ({variant}) импортировался, но torch.cuda.is_available() == False. "
-            f"Перехожу на CPU-вариант..."
-        )
-        mark_torch_variant_broken(variant)
-        clear_torch_checkpoint()
-        _release_install_lock()
-        return install_torch(progress_cb=progress_cb, resume=False, variant="cpu")
-
-    clear_torch_checkpoint()
-    _save_installed_torch_variant(variant)
-    variant_msg = {"cu128": "NVIDIA CUDA 12.8", "cpu": "CPU"}.get(variant, variant)
-    emit(f"✅ Готово — torch ({variant_msg}) установлен и работает.")
-    _release_install_lock()
-    return status
 
 
-def uninstall_torch(progress_cb=None) -> bool:
+def install_torch(
+    progress_cb=None, resume: bool = False, variant: str = None, *, _lock_held=False
+) -> dict:
+    from engine.install_lock import installation
+
+    with installation("torch", already_held=_lock_held):
+        return _install_torch_locked(progress_cb=progress_cb, resume=resume, variant=variant)
+
+
+def _install_torch_locked(progress_cb=None, resume: bool = False, variant: str = None) -> dict:
+    """Install in an isolated copy, verify, then promote with a recoverable journal."""
+    from engine.env_core.diagnostics import _read_pip_output
+    from engine.install_transaction import EnvironmentTransaction
+    import tempfile
+
     def emit(line):
         if progress_cb:
             progress_cb(line)
 
-    emit("Удаляю torch/torchaudio/torchvision...")
-    clean_failed = _clean_previous_torch_install(progress_cb=progress_cb)
-    clear_torch_checkpoint()
-    _clear_installed_torch_variant()
-    if clean_failed:
-        emit(
-            f"⚠️ Не удалось удалить: {', '.join(clean_failed)} — вероятно, залочены "
-            f"запущенным приложением. Закройте приложение и повторите удаление."
+    if not _install_guard.acquire(blocking=False):
+        raise RuntimeError("Установка torch уже выполняется")
+    try:
+        _cancel_requested.clear()
+        transaction = EnvironmentTransaction(SITE_PACKAGES)
+        transaction.recover()
+        gpu = detect_gpu()
+        if variant is None:
+            variant, _ = _pick_torch_variant(gpu)
+            if variant == "cpu" and gpu.get("vendor") == "nvidia":
+                from engine.settings_store import load_settings
+
+                if load_settings().get("torch_device_preference", "gpu") != "cpu":
+                    raise RuntimeError(
+                        "Найден NVIDIA GPU, но возможности драйвера не подтверждают CUDA 12.1; автоматическая замена на CPU отменена"
+                    )
+        # An old checkpoint is not authority to install an obsolete stack.
+        if variant not in ("cpu", TORCH_CUDA_VARIANT):
+            raise RuntimeError(
+                f"Неподдерживаемый вариант {variant}; доступны cpu и {TORCH_CUDA_VARIANT}"
+            )
+        if variant != "cpu":
+            reported = _parse_cuda_version(gpu.get("cuda_version"))
+            if gpu.get("vendor") != "nvidia" or not reported or reported < TORCH_MIN_CUDA:
+                raise RuntimeError(
+                    "Для CUDA 12.1 нужен обнаруженный NVIDIA GPU и совместимый драйвер (nvidia-smi CUDA >= 12.1)"
+                )
+            capability = gpu.get("compute_capability")
+            if not capability:
+                raise RuntimeError(
+                    "Не удалось определить compute capability NVIDIA GPU; установка CUDA остановлена до проверки совместимости"
+                )
+            if tuple(capability) >= (10, 0):
+                raise RuntimeError(
+                    "Этот GPU слишком новый для замороженного PyTorch 2.2.2/CUDA 12.1; обновление стека XTTS/RVC требует отдельной проверки"
+                )
+        index = _TORCH_INDEX_URLS[variant]
+        emit(f"Вариант torch: {variant}; индекс: {index}")
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        os.makedirs(PORTABLE_TEMP_DIR, exist_ok=True)
+        os.makedirs(PORTABLE_CACHE_DIR, exist_ok=True)
+        env.update(
+            TMPDIR=PORTABLE_TEMP_DIR,
+            TEMP=PORTABLE_TEMP_DIR,
+            TMP=PORTABLE_TEMP_DIR,
+            PIP_CACHE_DIR=PORTABLE_CACHE_DIR,
         )
-        return False
-    emit("✅ torch удалён.")
-    return True
+
+        def run(cmd):
+            global active_proc
+            if _cancel_requested.is_set():
+                raise RuntimeError("Установка отменена")
+            proc = subprocess.Popen(
+                cmd,
+                cwd=PROJECT_ROOT,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.PIPE,
+                bufsize=0,
+            )
+            active_proc = proc
+            try:
+                if _cancel_requested.is_set():
+                    proc.terminate()
+                _read_pip_output(proc, progress_cb)
+                proc.wait()
+            finally:
+                active_proc = None
+            if _cancel_requested.is_set():
+                raise RuntimeError("Установка отменена; исходное окружение не изменено")
+            if proc.returncode:
+                raise RuntimeError(f"pip завершился с кодом {proc.returncode}")
+
+        # Fetch all dependencies before touching the target. --no-deps would omit
+        # NVIDIA runtime wheels on Linux. Constraints protect the project's pins.
+        with tempfile.TemporaryDirectory(prefix="torch-wheels-", dir=PORTABLE_TEMP_DIR) as wheels:
+            specs = [
+                f"torch=={TORCH_VERSION}",
+                f"torchaudio=={TORCHAUDIO_VERSION}",
+                f"torchvision=={TORCHVISION_VERSION}",
+            ]
+            constraints = ["--constraint", os.path.join(PROJECT_ROOT, "requirements.txt")]
+            emit("Скачиваю совместимые колёса и зависимости до изменения окружения...")
+            save_torch_checkpoint("downloading", {"variant": variant})
+            run(
+                [
+                    PYTHON_EXE,
+                    "-m",
+                    "pip",
+                    "download",
+                    *specs,
+                    "--index-url",
+                    index,
+                    "--dest",
+                    wheels,
+                    *constraints,
+                ]
+            )
+            try:
+                emit("Создаю отдельную копию окружения (потребуется дополнительное место)...")
+                stage = transaction.prepare()
+                if _cancel_requested.is_set():
+                    raise RuntimeError("Установка отменена")
+                _clean_staged_torch(stage)
+                emit("Устанавливаю библиотеки в копию окружения...")
+                save_torch_checkpoint("installing", {"variant": variant})
+                run(
+                    [
+                        PYTHON_EXE,
+                        "-m",
+                        "pip",
+                        "install",
+                        *specs,
+                        "--no-index",
+                        "--find-links",
+                        wheels,
+                        "--target",
+                        stage,
+                        "--upgrade",
+                        *constraints,
+                    ]
+                )
+                emit("Проверяю копию: версии, импорты и CUDA kernel...")
+                _validate_torch_status(torch_status(stage), variant)
+                if _cancel_requested.is_set():
+                    raise RuntimeError("Установка отменена")
+                emit("Применяю проверенное окружение; не закрывайте приложение...")
+                transaction.promote()
+                status = torch_status()
+                _validate_torch_status(status, variant)
+                if _cancel_requested.is_set():
+                    raise RuntimeError("Установка отменена")
+                transaction.commit()
+            except BaseException as exc:
+                try:
+                    transaction.recover()
+                except Exception as rollback_exc:
+                    raise RuntimeError(
+                        f"Установка прервана: {exc}. Автоматическое восстановление не удалось: {rollback_exc}. "
+                        f"Не удаляйте журнал и резервную копию в {transaction.parent}; закройте процессы и перезапустите."
+                    ) from exc
+                raise
+        clear_torch_checkpoint()
+        _save_installed_torch_variant(variant)
+        emit(f"✅ torch ({variant}) проверен.")
+        return status
+    finally:
+        _install_guard.release()
+
+
+def uninstall_torch(progress_cb=None, *, _lock_held=False) -> bool:
+    from engine.install_lock import installation
+    from engine.install_transaction import EnvironmentTransaction
+    from engine.staged_install import staged_install
+
+    with installation("torch uninstall", already_held=_lock_held):
+        EnvironmentTransaction(SITE_PACKAGES).recover()
+        if os.path.isdir(SITE_PACKAGES):
+
+            def build(stage):
+                _clean_staged_torch(stage)
+                return True
+
+            def verify(target, _):
+                packages = ("torch", "torchaudio", "torchvision", "torchgen", "functorch")
+                for name in os.listdir(target):
+                    lower = name.lower()
+                    if any(
+                        lower == p or lower.startswith(p + "-") or lower.startswith(p + ".")
+                        for p in packages
+                    ):
+                        raise RuntimeError("Файлы torch не удалены")
+
+            staged_install(SITE_PACKAGES, build, verify, progress_cb)
+        clear_torch_checkpoint()
+        _clear_installed_torch_variant()
+        if progress_cb:
+            progress_cb("✅ torch удалён; общие CUDA-зависимости сохранены.")
+        return True
 
 
 def cancel_install_torch() -> bool:
-    global active_proc
-    # Также освобождаем лок установки, если он был захвачен
-    try:
-        from engine.gui.env_settings import _release_install_lock, _set_install_cancelled
-
-        _set_install_cancelled()
-        _release_install_lock()
-    except ImportError:
-        pass
-
-    global active_proc
-    if active_proc is not None:
+    _cancel_requested.set()
+    proc = active_proc
+    if proc is not None:
         try:
-            active_proc.terminate()
-            active_proc.kill()
-            print("[Torch Setup] Установка принудительно остановлена пользователем.")
+            proc.terminate()
             return True
-        except Exception as e:
-            print(f"[Torch Setup] Ошибка при остановке процесса: {e}")
-    return False
+        except Exception:
+            return False
+    return _install_guard.locked()
 
 
 def clean_torch_cache() -> bool:
+    from engine.install_lock import installation
+
+    with installation("torch cache cleanup"):
+        return _clean_torch_cache()
+
+
+def _clean_torch_cache() -> bool:
     import shutil
 
     cleaned = False

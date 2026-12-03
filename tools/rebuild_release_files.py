@@ -5,6 +5,7 @@ workflows, user data, models, caches, and self-generated release metadata are
 excluded.
 """
 
+import argparse
 import json
 import subprocess
 from pathlib import Path
@@ -16,6 +17,8 @@ ROOT_FILES = {
     ".gitattributes",
     ".pre-commit-config.yaml",
     "XTTS_DIAG.bat",
+    "Start_XTTS.bat",
+    "bootstrap_runtime.ps1",
     "XTTS Studio.exe",
     "generate_version_manifest.py",
     "gui.py",
@@ -71,6 +74,13 @@ def included(relative: str) -> bool:
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Fail if current payload files are missing from the manifest",
+    )
+    args = parser.parse_args()
     if not MANIFEST.is_file():
         raise SystemExit(f"Missing {MANIFEST}")
     data = json.loads(MANIFEST.read_text(encoding="utf-8"))
@@ -78,6 +88,12 @@ def main():
     files = sorted(
         path for path in git_paths() if included(path) and (ROOT / Path(*path.split("/"))).is_file()
     )
+    if args.check:
+        missing = sorted(set(files) - set(old))
+        if missing:
+            raise SystemExit("Файлы отсутствуют в подписываемом манифесте: " + ", ".join(missing))
+        print("Все файлы payload присутствуют в манифесте.")
+        return
     data["files"] = files
     MANIFEST.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

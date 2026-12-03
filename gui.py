@@ -66,19 +66,20 @@ def _acquire_single_instance_lock() -> bool:
         import tempfile
 
         lock_path = os.path.join(tempfile.gettempdir(), "XTTS_Studio.lock")
-        _single_instance_lock_file = open(lock_path, "w")
-        # Пытаемся захватить эксклюзивный лок (non-blocking)
+        _single_instance_lock_file = open(lock_path, "a+")
+        # Never truncate or unlink a lock file used by other processes.
         if sys.platform == "win32":
             import msvcrt
 
+            if os.fstat(_single_instance_lock_file.fileno()).st_size == 0:
+                _single_instance_lock_file.write("0")
+                _single_instance_lock_file.flush()
+            _single_instance_lock_file.seek(0)
             msvcrt.locking(_single_instance_lock_file.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
 
             fcntl.flock(_single_instance_lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # Лок захвачен, пишем PID для диагностики
-        _single_instance_lock_file.write(str(os.getpid()))
-        _single_instance_lock_file.flush()
 
         def _release_lock():
             try:
@@ -86,13 +87,13 @@ def _acquire_single_instance_lock() -> bool:
                     if sys.platform == "win32":
                         import msvcrt
 
+                        _single_instance_lock_file.seek(0)
                         msvcrt.locking(_single_instance_lock_file.fileno(), msvcrt.LK_UNLCK, 1)
                     else:
                         import fcntl
 
                         fcntl.flock(_single_instance_lock_file.fileno(), fcntl.LOCK_UN)
                     _single_instance_lock_file.close()
-                    os.remove(lock_path)
             except Exception:
                 pass
 
@@ -136,6 +137,33 @@ def _show_already_running_error():
 if not _acquire_single_instance_lock():
     _show_already_running_error()
     sys.exit(0)
+
+# Recover an interrupted environment swap before importing application packages.
+try:
+    from engine.install_lock import installation
+    from engine.install_transaction import EnvironmentTransaction
+
+    with installation("startup recovery"):
+        if EnvironmentTransaction(SITE_PACKAGES).recover():
+            print("[Environment] Восстановлена незавершённая установка.")
+        ffmpeg_bin = os.path.join(BASE_DIR, "ffmpeg", "bin")
+        if EnvironmentTransaction(ffmpeg_bin).recover():
+            print("[Environment] Восстановлена незавершённая установка FFmpeg.")
+    if os.path.isdir(SITE_PACKAGES) and SITE_PACKAGES not in sys.path:
+        sys.path.insert(0, SITE_PACKAGES)
+except Exception as exc:
+    print(f"[Environment] Невозможно безопасно запустить окружение: {exc}", file=sys.stderr)
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+
+        _root = tk.Tk()
+        _root.withdraw()
+        messagebox.showerror("XTTS Studio AI — окружение", str(exc), parent=_root)
+        _root.destroy()
+    except Exception:
+        pass
+    sys.exit(1)
 
 
 def _global_exception_handler(exc_type, exc_value, exc_tb):
@@ -192,23 +220,13 @@ def _show_startup_install_window(variant):
 
     from engine import env_setup
 
-    # ── ЛОК УСТАНОВКИ для startup install ──
-    try:
-        from engine.gui.env_settings import (
-            _acquire_install_lock,
-            _get_current_install_type,
-            _release_install_lock,
-        )
-    except ImportError:
+    from engine.install_lock import INSTALL_LOCK
 
-        def _acquire_install_lock(install_type):
-            return True
+    _acquire_install_lock = INSTALL_LOCK.acquire
+    _release_install_lock = INSTALL_LOCK.release
 
-        def _release_install_lock():
-            pass
-
-        def _get_current_install_type():
-            return "unknown"
+    def _get_current_install_type():
+        return INSTALL_LOCK.kind
 
     # Пытаемся захватить лок установки
     if not _acquire_install_lock(f"startup_install:{variant}"):
@@ -290,7 +308,9 @@ def _show_startup_install_window(variant):
 
     def _install_thread():
         try:
-            status = env_setup.install_torch(progress_cb=progress_cb, resume=True, variant=variant)
+            status = env_setup.install_torch(
+                progress_cb=progress_cb, resume=True, variant=variant, _lock_held=True
+            )
             win.after(
                 0,
                 lambda: messagebox.showinfo(
@@ -315,7 +335,7 @@ def _show_startup_install_window(variant):
     win.mainloop()
 
 
-def _show_startup_recovery_window(broken_packages):
+def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg_install=False):
     """
     Отображает легковесное Tkinter окно автоматического восстановления
     удаленных/поврежденных библиотек (self-healing) до старта главного GUI.
@@ -380,6 +400,15 @@ def _show_startup_recovery_window(broken_packages):
             return
         print(f"[Recovery Startup] {line_str}")
         try:
+            log_dir = os.path.join(BASE_DIR, "logs")
+            os.makedirs(log_dir, exist_ok=True)
+            with open(
+                os.path.join(log_dir, "recovery_pip_output.log"), "a", encoding="utf-8"
+            ) as log:
+                log.write(line_str + "\n")
+        except OSError:
+            pass
+        try:
             win.after(0, lambda: lbl_status.config(text=line_str[:80]))
         except RuntimeError:
             # Окно уже не в mainloop (например, было закрыто раньше времени
@@ -389,33 +418,28 @@ def _show_startup_recovery_window(broken_packages):
             # logs/recovery_pip_output.log функцией emit() в diagnostics.py.
             pass
 
+    # Never destroy this window while the background installer is writing.
+    win.protocol("WM_DELETE_WINDOW", lambda: None)
+
     def _recovery_thread():
+        lock_acquired = False
         try:
-            # ── ЛОК УСТАНОВКИ: предотвращаем одновременный запуск восстановления ──
-            # Импортируем функции лока из env_settings (они определены на уровне модуля)
+            from engine.install_lock import INSTALL_LOCK
+
+            _acquire_install_lock = INSTALL_LOCK.acquire
+            _release_install_lock = INSTALL_LOCK.release
+
+            def _get_current_install_type():
+                return INSTALL_LOCK.kind
+
             try:
-                from engine.gui.env_settings import (
-                    PACKAGE_PIP_SPEC,
-                    _acquire_install_lock,
-                    _get_current_install_type,
-                    _release_install_lock,
-                )
+                from engine.gui.env_settings import PACKAGE_PIP_SPEC
             except ImportError:
-                # Fallback если env_settings недоступен (не должно случиться в нормальной работе)
-                def _acquire_install_lock(install_type):
-                    return True
-
-                def _release_install_lock():
-                    pass
-
-                def _get_current_install_type():
-                    return "unknown"
-
                 PACKAGE_PIP_SPEC = {
-                    "torch": "torch==2.11.0 torchaudio==2.11.0 torchvision==0.26.0",
-                    "torchaudio": "torchaudio==2.11.0",
-                    "torchvision": "torchvision==0.26.0",
-                    "tts": "coqui-tts",
+                    "torch": "torch==2.2.2 torchaudio==2.2.2 torchvision==0.17.2",
+                    "torchaudio": "torchaudio==2.2.2",
+                    "torchvision": "torchvision==0.17.2",
+                    "tts": "TTS==0.22.0",
                     "numpy": "numpy==1.26.4",
                     "pygame": "pygame",
                     "customtkinter": "customtkinter",
@@ -440,6 +464,32 @@ def _show_startup_recovery_window(broken_packages):
                 win.after(0, win.destroy)
                 return
 
+            lock_acquired = True
+
+            if ffmpeg_install:
+                from engine.ffmpeg_setup import install_ffmpeg
+
+                install_ffmpeg(progress_cb=progress_cb, _lock_held=True)
+                win.after(
+                    0,
+                    lambda: messagebox.showinfo(
+                        i18n.t("update_done_title"), "FFmpeg и ffprobe установлены и проверены."
+                    ),
+                )
+                return
+
+            if initial_install:
+                from engine.first_run import install_first_environment
+
+                install_first_environment(progress_cb=progress_cb, _lock_held=True)
+                win.after(
+                    0,
+                    lambda: messagebox.showinfo(
+                        i18n.t("update_done_title"), "Базовые зависимости установлены и проверены."
+                    ),
+                )
+                return
+
             # Записываем сломанные пакеты в кэш удалений, чтобы run_error_recovery() знал, что чинить
             cache = env_setup.load_safe_files_cache()
             # Используем общий PACKAGE_PIP_SPEC (синхронизируется с env_settings.py)
@@ -460,7 +510,7 @@ def _show_startup_recovery_window(broken_packages):
             env_setup.save_safe_files_cache(cache)
 
             # Запускаем автовосстановление
-            restored = env_setup.run_error_recovery(progress_cb=progress_cb)
+            restored = env_setup.run_error_recovery(progress_cb=progress_cb, _lock_held=True)
             if restored:
                 win.after(
                     0,
@@ -490,7 +540,8 @@ def _show_startup_recovery_window(broken_packages):
                 ),
             )
         finally:
-            _release_install_lock()
+            if lock_acquired:
+                _release_install_lock()
             win.after(0, win.destroy)
 
     threading.Thread(target=_recovery_thread, daemon=True).start()
@@ -615,6 +666,25 @@ def _run_scan_with_splash(diagnostics_fn):
     return result.get("value")
 
 
+def _startup_dependency_failure(message):
+    """Report a blocked startup even when the executable hides its console."""
+    _log_startup_error(message)
+    print(f"[Core Setup] {message}", file=sys.stderr)
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            messagebox.showerror("XTTS Studio — зависимости", message, parent=root)
+        finally:
+            root.destroy()
+    except Exception:
+        pass
+    sys.exit(1)
+
+
 def _ensure_dependencies_before_startup():
     """
     Единая система самолечения (Self-Healing) всех библиотек при старте.
@@ -651,27 +721,65 @@ def _ensure_dependencies_before_startup():
     try:
         from engine import env_setup
     except Exception as e:
-        print(f"[Core Setup] env_setup недоступен ({e}) — пропускаю проверку окружения.")
-        return
+        _startup_dependency_failure(f"Не удалось загрузить диагностику окружения: {e}")
 
     # get_broken_critical импортируем НАПРЯМУЮ из diagnostics.py, в обход
     # прокси-модуля env_setup (engine/env_core/__init__.py может явно
     # перечислять экспортируемые имена, и туда эту функцию можно забыть
     # добавить — прямой импорт работает независимо от этого списка).
     try:
-        from engine.env_core.diagnostics import get_broken_critical
+        from engine.env_core.diagnostics import CRITICAL_COMPONENTS, get_broken_critical
     except Exception as e:
-        print(f"[Core Setup] get_broken_critical недоступен ({e}) — пропускаю проверку окружения.")
-        return
+        _startup_dependency_failure(f"Не удалось загрузить проверку зависимостей: {e}")
+
+    # A completely empty target needs the whole pinned dependency graph, not
+    # the legacy recovery path which installs individual modules with --no-deps.
+    from engine.first_run import is_empty_target
+
+    if is_empty_target(SITE_PACKAGES):
+        import tkinter as tk
+        from tkinter import messagebox
+
+        root_temp = tk.Tk()
+        root_temp.withdraw()
+        try:
+            consent = messagebox.askyesno(
+                "XTTS Studio — первая установка",
+                "Базовое окружение отсутствует. Скачать и установить закреплённые "
+                "зависимости и CPU PyTorch из PyPI и официального индекса PyTorch?\n\n"
+                "Потребуется интернет, несколько гигабайт и дополнительное место для копии. "
+                "Некоторые пакеты могут собираться из исходников и запускать код сборки; их build-зависимости не закреплены хэшами. "
+                "Модель XTTS будет предложена отдельно; согласие с её лицензией обязательно.",
+                parent=root_temp,
+            )
+        finally:
+            root_temp.destroy()
+        if not consent:
+            sys.exit(0)
+        _show_startup_recovery_window(["базовое окружение"], initial_install=True)
+        # Failure, interruption or refusal must not be reported as a successful start.
+        if is_empty_target(SITE_PACKAGES):
+            sys.exit(1)
+        if SITE_PACKAGES not in sys.path:
+            sys.path.insert(0, SITE_PACKAGES)
 
     print("[Core Setup] Полная диагностика системных библиотек...")
-    diag_status = _run_scan_with_splash(env_setup.run_full_diagnostics)
+    try:
+        diag_status = _run_scan_with_splash(
+            lambda: env_setup.run_full_diagnostics(force_refresh=True)
+        )
+    except Exception as exc:
+        _startup_dependency_failure(f"Сбой диагностики при запуске: {exc}")
 
-    if "error" in diag_status:
+    if (
+        not isinstance(diag_status, dict)
+        or "error" in diag_status
+        or not CRITICAL_COMPONENTS.issubset(diag_status)
+    ):
         # Записываем подробный лог ошибки при сбое диагностики
-        _log_startup_error(f"Сбой диагностики при запуске: {diag_status['error']}")
-        print(f"[Core Setup] Ошибка запуска диагностики: {diag_status['error']}")
-        return
+        _startup_dependency_failure(
+            f"Диагностика завершилась с ошибкой или неполным результатом: {diag_status}"
+        )
 
     # Находим ДЕЙСТВИТЕЛЬНО неисправные критичные библиотеки (те, без
     # которых невозможен вывод аудио TTS или запуск GUI). llama_cpp и
@@ -704,246 +812,105 @@ def _ensure_dependencies_before_startup():
             # Запускаем startup-окно восстановления для всех сломанных пакетов!
             root_temp.destroy()
             _show_startup_recovery_window(broken_critical)
+            updated = _run_scan_with_splash(
+                lambda: env_setup.run_full_diagnostics(force_refresh=True)
+            )
+            remaining = (
+                get_broken_critical(updated) if isinstance(updated, dict) else broken_critical
+            )
+            if remaining:
+                _startup_dependency_failure(
+                    "После восстановления остались неисправные зависимости: "
+                    + ", ".join(remaining)
+                    + ". Подробнее: logs/recovery_pip_output.log"
+                )
         else:
             print("[Core Setup] Пользователь отказался от исправления. Завершение работы.")
             root_temp.destroy()
             sys.exit(0)
     except SystemExit:
-        sys.exit(0)
+        raise
     except Exception as e:
         # Записываем подробный лог ошибки при показе диалога восстановления
         err_trace = traceback.format_exc()
         _log_startup_error(err_trace)
         print(f"[Core Setup] Ошибка при показе диалога восстановления: {e}")
+        sys.exit(1)
 
 
 def _ensure_coqui_tos_agreed_before_startup():
-    """
-    Экран согласия с Coqui Public Model License (CPML) — показывается один раз,
-    при первом запуске после установки, пока пользователь явно не подтвердил
-    согласие. После подтверждения флаг сохраняется в json/cpml_consent.json
-    (см. engine/cpml_consent.py), и это окно больше не появляется при следующих
-    запусках.
+    """Проверяет CPML до импорта TTS-движка и восстановления зависимостей.
 
-    Раньше согласие проверялось только в момент первой генерации речи
-    (ensure_coqui_tos_agreed() внутри engine/tts/get_tts()), и при отсутствии
-    согласия пользователь видел голый traceback вместо экрана согласия.
-    Здесь та же проверка выполняется заранее, при старте приложения.
-
-    Логика согласия импортируется из engine/cpml_consent.py (только stdlib),
-    а не из engine/tts — иначе при повреждённом torch/TTS экран согласия
-    молча пропускался, и пользователь не видел никакого контроля принятия
-    лицензии (issue #4).
+    Использует только лёгкий модуль согласия и Tk-диалог. Поломка num2words,
+    pydub, torch и других ML-зависимостей больше не пропускает лицензионный
+    экран. Отказ или невозможность показать/сохранить согласие не позволяет
+    продолжить запуск молча (issue #4).
     """
     try:
-        from engine.cpml_consent import (
-            CPML_URL,
-            cpml_consent_path,
-            is_coqui_tos_agreed,
-            set_coqui_tos_agreed,
-        )
+        from engine.gui.license_consent import confirm_coqui_tos
+
+        if confirm_coqui_tos(source="startup-dialog"):
+            return
+        print("[Core Setup] Пользователь не подтвердил CPML. Завершение работы.")
+        sys.exit(0)
     except Exception as e:
-        # Даже модуль согласия недоступен — это видимая пользователю критическая
-        # ошибка: генерация без согласия невозможна. Печатаем traceback в лог
-        # и показываем messagebox, чтобы сбой не был молчаливым.
-        err_trace = traceback.format_exc()
-        _log_startup_error(f"Модуль согласия CPML недоступен: {e}\n{err_trace}")
-        print(
-            f"[Core Setup] Модуль согласия CPML недоступен ({e}) — см. logs/startup_recovery_error.log"
+        _log_startup_error(traceback.format_exc())
+        message = (
+            f"Не удалось подтвердить или сохранить согласие с CPML: {e}\n\n"
+            "Проверьте доступ к графическому окружению, права на запись в json/ "
+            "и logs/startup_recovery_error.log. Запуск остановлен."
         )
+        print(f"[Core Setup] {message}", file=sys.stderr)
         try:
             import tkinter as tk
             from tkinter import messagebox
 
-            root_err = tk.Tk()
-            root_err.withdraw()
-            messagebox.showerror(
-                "📜 Coqui Public Model License (CPML)",
-                "Не удалось показать экран согласия с лицензией XTTS v2 (CPML).\n\n"
-                f"Ошибка: {e}\n\n"
-                "Подробности записаны в logs/startup_recovery_error.log.\n"
-                "Текст лицензии: https://coqui.ai/cpml",
-                parent=root_err,
-            )
-            root_err.destroy()
+            root = tk.Tk()
+            try:
+                root.withdraw()
+                messagebox.showerror("XTTS Studio — CPML", message, parent=root)
+            finally:
+                root.destroy()
         except Exception:
             pass
+        sys.exit(1)
+
+
+def _ensure_ffmpeg_before_startup():
+    """Offer missing audio tools separately; declining leaves WAV available."""
+    if sys.platform != "win32" or OPEN_UPDATES_ON_STARTUP:
         return
+    from engine.ffmpeg_setup import ffmpeg_status
 
-    try:
-        if is_coqui_tos_agreed():
-            return
-    except Exception as e:
-        print(
-            f"[Core Setup] Не удалось проверить согласие с CPML ({e}) — "
-            "показываю экран согласия на всякий случай."
-        )
-        _log_startup_error(f"Сбой чтения согласия с CPML: {e}\n{traceback.format_exc()}")
-
+    if ffmpeg_status():
+        return
     import tkinter as tk
-    import webbrowser
     from tkinter import messagebox
 
-    agreed = {"value": False}
-
+    root = tk.Tk()
+    root.withdraw()
     try:
-        root_temp = tk.Tk()
-        root_temp.withdraw()
-
-        win = tk.Toplevel(root_temp)
-        win.title("Лицензионное соглашение XTTS v2")
-        win.geometry("560x380")
-        win.resizable(False, False)
-        win.configure(bg="#1e1e1e")
-
-        def _decline():
-            agreed["value"] = False
-            win.destroy()
-
-        def _accept():
-            agreed["value"] = True
-            win.destroy()
-
-        def _open_link(_event=None):
-            webbrowser.open(CPML_URL)
-
-        win.protocol("WM_DELETE_WINDOW", _decline)
-
-        tk.Label(
-            win,
-            text="📜 Coqui Public Model License (CPML)",
-            font=("Segoe UI", 13, "bold"),
-            bg="#1e1e1e",
-            fg="#ffffff",
-        ).pack(pady=(18, 6))
-
-        body = (
-            "Голосовой движок XTTS v2, используемый в этом приложении, "
-            "распространяется по лицензии Coqui Public Model License (CPML).\n\n"
-            "Эта лицензия ограничивает коммерческое использование модели "
-            "и требует явного согласия перед первой генерацией речи.\n\n"
-            "Полный текст лицензии доступен по ссылке ниже. Нажимая "
-            "«Согласен, продолжить», вы подтверждаете, что ознакомились "
-            "с условиями CPML и принимаете их."
+        accepted = messagebox.askyesno(
+            "XTTS Studio — FFmpeg",
+            "FFmpeg или ffprobe отсутствуют либо не работают. Скачать и установить "
+            "закреплённую Windows GPL-сборку FFmpeg (~197 МБ) с GitHub?\n\n"
+            "Она нужна для MP3 и некоторых входных форматов; архив проверяется по SHA-256. "
+            "При отказе приложение продолжит работу, но эти форматы могут быть недоступны.",
+            parent=root,
         )
-        tk.Label(
-            win,
-            text=body,
-            font=("Segoe UI", 10),
-            bg="#1e1e1e",
-            fg="#cfcfcf",
-            justify="left",
-            wraplength=500,
-        ).pack(padx=24, pady=(0, 10))
-
-        link = tk.Label(
-            win,
-            text=CPML_URL,
-            font=("Segoe UI", 10, "underline"),
-            bg="#1e1e1e",
-            fg="#4da3ff",
-            cursor="hand2",
-        )
-        link.pack(pady=(0, 20))
-        link.bind("<Button-1>", _open_link)
-
-        btn_frame = tk.Frame(win, bg="#1e1e1e")
-        btn_frame.pack(pady=(0, 18))
-
-        tk.Button(
-            btn_frame,
-            text="Согласен, продолжить",
-            font=("Segoe UI", 10, "bold"),
-            bg="#2e7d32",
-            fg="#ffffff",
-            activebackground="#388e3c",
-            relief="flat",
-            padx=16,
-            pady=6,
-            command=_accept,
-        ).pack(side="left", padx=8)
-
-        tk.Button(
-            btn_frame,
-            text="Отмена (выход)",
-            font=("Segoe UI", 10),
-            bg="#3a3a3a",
-            fg="#ffffff",
-            activebackground="#4a4a4a",
-            relief="flat",
-            padx=16,
-            pady=6,
-            command=_decline,
-        ).pack(side="left", padx=8)
-
-        win.update_idletasks()
-        sw = win.winfo_screenwidth()
-        sh = win.winfo_screenheight()
-        ww = win.winfo_width()
-        wh = win.winfo_height()
-        win.geometry(f"+{(sw - ww) // 2}+{(sh - wh) // 2}")
-
-        win.grab_set()
-        win.wait_window()
-        root_temp.destroy()
-
-        if agreed["value"]:
-            try:
-                set_coqui_tos_agreed("startup-dialog")
-                print("[Core Setup] Пользователь подтвердил согласие с CPML.")
-            except Exception as save_err:
-                # Пользователь ЯВНО согласился — сохраняем согласие хотя бы
-                # на текущий сеанс и делаем сбой видимым (раньше исключение
-                # молча проглатывалось, и генерация падала с
-                # CoquiTosNotAgreedError без какого-либо объяснения).
-                os.environ["COQUI_TOS_AGREED"] = "1"
-                err_trace = traceback.format_exc()
-                _log_startup_error(
-                    f"Не удалось сохранить согласие с CPML в {cpml_consent_path()}: "
-                    f"{save_err}\n{err_trace}"
-                )
-                print(f"[Core Setup] Не удалось сохранить согласие с CPML: {save_err}")
-                messagebox.showerror(
-                    "📜 Coqui Public Model License (CPML)",
-                    "Вы согласились с CPML, но сохранить эту отметку не удалось:\n\n"
-                    f"{save_err}\n\n"
-                    f"Файл согласия: {cpml_consent_path()}\n\n"
-                    "Проверьте, что папка приложения доступна на запись (например, "
-                    "приложение не установлено в «Program Files» без прав администратора). "
-                    "Пока что согласие действует только в этом сеансе — после перезапуска "
-                    "экран согласия появится снова.",
-                )
-        else:
-            print("[Core Setup] Пользователь отказался от CPML. Завершение работы.")
-            sys.exit(0)
-
-    except SystemExit:
-        sys.exit(0)
-    except Exception as e:
-        # Записываем подробный лог ошибки при сбое показа экрана согласия
-        # и обязательно показываем её пользователю — молчаливое пропадание
-        # экрана согласия оставляет пользователя один на один с ошибкой
-        # CoquiTosNotAgreedError при генерации (issue #4).
-        err_trace = traceback.format_exc()
-        _log_startup_error(err_trace)
-        print(f"[Core Setup] Ошибка при показе экрана согласия с CPML: {e}")
-        try:
-            messagebox.showerror(
-                "📜 Coqui Public Model License (CPML)",
-                "Не удалось показать экран согласия с лицензией XTTS v2 (CPML).\n\n"
-                f"Ошибка: {e}\n\n"
-                "Подробности записаны в logs/startup_recovery_error.log.\n"
-                "Без согласия генерация речи будет недоступна. Приложение продолжит "
-                "работать, а при первой генерации откроется экран согласия повторно.",
+    finally:
+        root.destroy()
+    if accepted:
+        _show_startup_recovery_window(["FFmpeg", "ffprobe"], ffmpeg_install=True)
+        if not ffmpeg_status():
+            _startup_dependency_failure(
+                "FFmpeg не прошёл проверку после установки. Подробнее: logs/recovery_pip_output.log"
             )
-        except Exception:
-            pass
 
 
-# Согласие с CPML — ДО восстановления зависимостей и импорта TTS (issue #4):
-# модуль согласия stdlib-only, лицензионное решение не может ждать сборки окружения.
 _ensure_coqui_tos_agreed_before_startup()
 _ensure_dependencies_before_startup()
+_ensure_ffmpeg_before_startup()
 
 from engine import updater
 from engine.gui.main_window import create_main_window

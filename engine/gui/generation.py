@@ -397,7 +397,8 @@ def cancel_task():
         return
     task_manager.cancel_task(current_task.id)
     clear_chunk_highlight()
-    unlock_textbox()
+    # The worker may still be finishing an inference call. Keep the editor
+    # locked until its cancelled callback restores the original text.
     set_status(t("status_cancelling"))
     set_stage("CANCELLING")
     set_progress(0)

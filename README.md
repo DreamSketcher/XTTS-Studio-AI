@@ -99,6 +99,8 @@ It also does not promise that every reference or RVC model will sound good. The 
 - batch processing for multiple TXT files;
 - sequential queue with cancellation.
 
+QC is heuristic and does not guarantee transcript accuracy. If every attempt for a chunk fails QC, the job stops with an error: check the text and reference, or deliberately disable QC in the preset. A failed enabled RVC conversion also stops the job rather than presenting unconverted speech as the requested output. Cancellation waits for the current model call to finish. Published audio never overwrites an existing file; atomic publication requires a filesystem that supports hard links.
+
 ### 📝 Prepare text for speech
 
 - numbers and dates → spoken words;
@@ -197,9 +199,15 @@ Heavy optional components are installed into portable `python/xtts_env`, not sys
 
 ## Installation
 
-1. Download the portable archive from [GitHub Releases](https://github.com/DreamSketcher/XTTS-Studio-AI/releases).
+> **First start without Python.** Run `XTTS Studio.exe` or `Start_XTTS.bat` from the fully extracted application directory. When `python\runtime\python.exe` is missing, the script asks permission to download pinned Python 3.11.18 (~49 MB) from the python-build-standalone GitHub release, verifies SHA-256 and checks pip and Tk. It does not overwrite an existing runtime directory. After CPML consent, the app offers to install pinned base packages and CPU PyTorch into a staged environment; this can require several gigabytes and building some packages from source. After successful checks, a missing XTTS v2 model is offered separately (~1.9 GB). Declining stops the respective installation. RVC and llama.cpp remain optional and are installed separately on request. This new path still needs testing on real Windows with real network packages.
+>
+> Package versions are pinned but package hashes are not checked; build dependencies may be downloaded separately. FFmpeg/ffprobe (for MP3) are offered separately (~197 MB, archive SHA-256 checked); WAV remains available if declined. Optional llama.cpp installation offers its missing dependencies, including `diskcache` 5.6.3: CVE-2025-69872 makes caches writable by untrusted users unsafe. The application does not use its own diskcache cache.
+>
+> Alternatively, [release v1.1.100](https://github.com/DreamSketcher/XTTS-Studio-AI/releases/tag/v1.1.100) offers `XTTS.Studio.7z.001` and `XTTS.Studio.7z.002`; place both together and extract `.001` using 7-Zip. The old small `XTTS-Studio-portable.zip` and new `XTTS-Studio-update.zip` are update archives, not complete builds with Python. The multipart archive has not been verified here on a new PC.
+
+1. Unpack the source tree containing this change, or both parts of the full archive above.
 2. Unpack it into a path without Cyrillic characters.
-3. Run `XTTS Studio.exe`.
+3. Run `Start_XTTS.bat` for first-time setup, or `XTTS Studio.exe` when the runtime is already present.
 4. Select a reference and generate a short test sentence.
 5. Start a chapter or batch only after the short test succeeds.
 
@@ -219,7 +227,7 @@ The build runs on CPU immediately. For a compatible NVIDIA GPU, install the CUDA
 
 ## What `XTTS Studio.exe` is
 
-`XTTS Studio.exe` is a lightweight launcher wrapper converted from the startup batch script and packaged with the application icon for user convenience. It does not contain heavy AI models or source logic, but it stores the runtime launch environment configuration, paths to `python\runtime\python.exe` and `gui.py`, and startup parameters.
+`XTTS Studio.exe` is a lightweight Windows launcher that offers to bootstrap Python when the runtime is missing. It does not contain heavy AI models or source logic, but it stores the runtime launch environment configuration, paths to `python\runtime\python.exe` and `gui.py`, and startup parameters.
 
 The launcher is tracked in Git (`!XTTS Studio.exe` in `.gitignore`) and included in release update payloads (`json/version.json`). If the portable folder layout or runtime paths ever change in future updates, the launcher executable is automatically updated on client machines. All application settings, theme configurations, and release manifests live under the `json/` directory.
 

@@ -1,0 +1,156 @@
+"""Consented first installation of the frozen base environment into an empty target."""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from engine.install_lock import installation
+from engine.install_transaction import EnvironmentTransaction
+from engine.staged_install import staged_install
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = ROOT / "python" / "xtts_env" / "Lib" / "site-packages"
+REQUIREMENTS = ROOT / "requirements.txt"
+
+
+def is_empty_target(target=TARGET):
+    path = Path(target)
+    if path.is_symlink():
+        return False
+    return not path.exists() or (path.is_dir() and not any(path.iterdir()))
+
+
+def _requirements_without_torch(path):
+    """Reject arbitrary pip options, URLs and unpinned requirements."""
+    lines = []
+    family = {"torch", "torchaudio", "torchvision"}
+    seen = set()
+    pattern = re.compile(r"^([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+!-]+)(?:\s*;\s*[^#]+)?$")
+    for raw in Path(path).read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = pattern.fullmatch(line)
+        if not match:
+            raise ValueError(f"Небезопасная или незакреплённая зависимость: {line}")
+        name = re.sub(r"[-_.]+", "-", match.group(1)).lower()
+        if name in seen:
+            raise ValueError(f"Повтор зависимости: {name}")
+        seen.add(name)
+        if name in family:
+            expected = {"torch": "2.2.2", "torchaudio": "2.2.2", "torchvision": "0.17.2"}
+            if match.group(2) != expected[name] or ";" in line:
+                raise ValueError(f"Несовместимая фиксация {name}: {line}")
+        else:
+            lines.append(line)
+    if not family.issubset(seen):
+        raise ValueError("В requirements.txt отсутствует зафиксированное семейство PyTorch")
+    return lines
+
+
+def _run_pip(args, progress_cb):
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PIP_")}
+    env["PIP_CONFIG_FILE"] = os.devnull
+    env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    env["PYTHONUNBUFFERED"] = "1"
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-m", "pip", *args],
+        cwd=str(ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    try:
+        for line in proc.stdout:
+            if progress_cb:
+                try:
+                    progress_cb(line.rstrip())
+                except Exception:
+                    pass
+    finally:
+        proc.wait()
+    if proc.returncode:
+        raise RuntimeError(f"Установка зависимостей pip завершилась с кодом {proc.returncode}")
+
+
+def _verify_target(target, _result):
+    # -I -S avoids importing third-party packages from the runtime or user site.
+    probe = r"""import sys
+sys.path.insert(0, sys.argv[1])
+import numpy as np
+assert np.array([1, 2, 3]).sum() == 6
+import torch, torchaudio, torchvision
+assert torch.__version__.split('+')[0] == '2.2.2'
+assert torchaudio.__version__.split('+')[0] == '2.2.2'
+assert torchvision.__version__.split('+')[0] == '0.17.2'
+assert not torch.version.cuda
+assert torch.tensor([1.0, 2.0]).sum().item() == 3.0
+from TTS.api import TTS
+import soundfile, pygame, customtkinter, pkg_resources
+from num2words import num2words
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+assert num2words(123, lang='ru')
+print('FIRST_RUN_OK')
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", probe, str(target)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    if result.returncode or "FIRST_RUN_OK" not in result.stdout.splitlines():
+        detail = (result.stderr or result.stdout or f"код {result.returncode}").strip()[-2000:]
+        raise RuntimeError(f"Проверка базовых зависимостей не прошла: {detail}")
+
+
+def install_first_environment(progress_cb=None, *, _lock_held=False):
+    """Caller must obtain explicit user permission before calling this function."""
+    with installation("first installation", already_held=_lock_held):
+        EnvironmentTransaction(TARGET).recover()
+        if not is_empty_target(TARGET):
+            raise RuntimeError("Первичная установка разрешена только в пустое окружение")
+        lines = _requirements_without_torch(REQUIREMENTS)
+
+        def build(stage):
+            if progress_cb:
+                progress_cb("Устанавливаю закреплённые пакеты в отдельную копию окружения...")
+            with tempfile.TemporaryDirectory(prefix="xtts-first-") as temp:
+                req = Path(temp) / "requirements.txt"
+                req.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                _run_pip(
+                    [
+                        "install",
+                        "--no-deps",
+                        "--index-url",
+                        "https://pypi.org/simple",
+                        "--target",
+                        stage,
+                        "-r",
+                        str(req),
+                    ],
+                    progress_cb,
+                )
+                _run_pip(
+                    [
+                        "install",
+                        "--no-deps",
+                        "--index-url",
+                        "https://download.pytorch.org/whl/cpu",
+                        "--target",
+                        stage,
+                        "torch==2.2.2",
+                        "torchaudio==2.2.2",
+                        "torchvision==0.17.2",
+                    ],
+                    progress_cb,
+                )
+            return True
+
+        return staged_install(TARGET, build, _verify_target, progress_cb)

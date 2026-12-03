@@ -21,7 +21,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 DEFAULT_ARCHIVE_URL = (
     "https://github.com/DreamSketcher/XTTS-Studio-AI/releases/latest/download/"
-    "XTTS-Studio-portable.zip"
+    "XTTS-Studio-update.zip"
 )
 
 
@@ -132,7 +132,7 @@ def inject(
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--archive", type=Path, default=Path("XTTS-Studio-portable.zip"))
+    parser.add_argument("--archive", type=Path, default=Path("XTTS-Studio-update.zip"))
     parser.add_argument("--manifest", type=Path, default=Path("json/version.json"))
     parser.add_argument("--signature", type=Path, default=Path("json/version.json.sig"))
     parser.add_argument("--checksums", type=Path, default=Path("checksums.txt"))

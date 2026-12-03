@@ -104,7 +104,7 @@ class TestPickBackend:
         monkeypatch.setattr(ls, "get_broken_backends", lambda: {"cuda"})
         gpu_info = {"vendor": "nvidia", "cuda_version": "12.2"}
         backend, url = ls._pick_llama_backend(gpu_info)
-        assert backend == "cpu"
+        assert backend == "cuda"  # stale failure must not disable retries
 
     def test_amd_vulkan(self, tmp_paths, monkeypatch):
         monkeypatch.setattr(ls, "get_broken_backends", lambda: set())
@@ -130,7 +130,8 @@ class TestBuildInstallCmd:
         cmd = ls._build_install_cmd(
             "cuda", "https://abetlen.github.io/llama-cpp-python/whl/cu122", str(tmp_paths["site"])
         )
-        assert "--extra-index-url" in cmd
+        assert "--index-url" in cmd
+        assert "--only-binary=:all:" in cmd
         assert "cu122" in " ".join(cmd)
 
 

@@ -100,7 +100,14 @@ _tts_lock = _threading.Lock()
 
 # Internal TTS Modules
 from .device import detect_device
-from .cache import _chunk_cache_key, _chunk_cache_path, _chunk_cache_get, _chunk_cache_set
+from .cache import (
+    _chunk_cache_key,
+    _chunk_cache_path,
+    _chunk_cache_get,
+    _chunk_cache_set,
+    file_sha256,
+    model_fingerprint,
+)
 from .qc import (
     _wav_to_mono_float,
     _detect_repeats,
@@ -293,8 +300,8 @@ def run_tts(
         if cancelled():
             raise _Cancelled()
         send("normalize", 15, "Нормализация текста...")
-        text = normalizer.normalize(text)
-        text = normalizer.safe_character_filter(text)
+        normalize_lang = detect_lang_adaptive(text) if language == "auto" else language
+        text = normalizer.normalize(text, language=normalize_lang)
 
         if not use_gpt:
             # без GPT — показываем в GUI финальный normalize-текст, как раньше
@@ -479,10 +486,14 @@ def run_tts(
         # =========================
         send("generate", 30, "Генерация аудио...")
 
+        # Embeddings and audio are valid only for the exact processed reference
+        # and model. Path-based identities silently reused stale voices.
         import hashlib as _hashlib
 
-        _ref_hash = _hashlib.md5(ref_path.encode("utf-8")).hexdigest()[:8]
-        cache_path = os.path.splitext(ref_wav)[0] + f"_{_ref_hash}_embedding.pth"
+        ref_hash = file_sha256(ref_wav)
+        model_hash = model_fingerprint(MODEL_DIR)
+        embedding_key = _hashlib.sha256(f"{ref_hash}|{model_hash}".encode()).hexdigest()
+        cache_path = os.path.splitext(ref_wav)[0] + f"_{embedding_key}_embedding.pth"
         gpt_cond_latent, speaker_embedding = _get_embedding(tts, ref_wav, cache_path)
 
         for i, chunk in enumerate(chunks):
@@ -490,9 +501,8 @@ def run_tts(
             if cancelled():
                 raise _Cancelled()
 
-            if len(chunk.strip()) < 5:
-                print(f"[SKIP] chunk {i} too short: {repr(chunk)}")
-                continue
+            if not chunk.strip():
+                raise RuntimeError(f"Chunk {i + 1} is empty; refusing incomplete output")
 
             start, end = chunk_map[i] if i < len(chunk_map) else (0, 0)
 
@@ -538,6 +548,7 @@ def run_tts(
                 preset.pop("ai_rewrite_enabled", None)
                 preset.pop("ai_rewrite_context", None)
                 preset.pop("ai_rewrite_negative", None)
+                preset.pop("output_path_override", None)
 
                 # RVC — это постобработка уже сгенерированного аудио
                 # (voice conversion поверх готового wav), а НЕ параметр
@@ -563,6 +574,18 @@ def run_tts(
                         speed_value = cmap["speed"]
                 else:
                     preset = _adjust_params_for_chunk(preset, i, total, chunk)
+                # Only documented XTTS inference parameters reach the model;
+                # GUI/export settings must not leak into Hugging Face generate().
+                allowed = {
+                    "temperature",
+                    "top_p",
+                    "top_k",
+                    "repetition_penalty",
+                    "length_penalty",
+                    "do_sample",
+                    "enable_text_splitting",
+                }
+                preset = {key: value for key, value in preset.items() if key in allowed}
 
                 # Эти строки СНАРУЖИ любого if — всегда выполняются
                 no_pause_flag = "[NO_PAUSE]" in chunk
@@ -583,31 +606,28 @@ def run_tts(
                             print(f"[WR] AI correction: {original_word} → {corrected}")
                         clean_chunk = word_replacer.apply(raw_chunk_before_wr)
 
+                clean_chunk = normalizer.safe_character_filter(clean_chunk, finalize=False)
+                if not clean_chunk:
+                    raise RuntimeError(f"Chunk {i + 1} became empty after text preparation")
+
                 import soundfile as sf  # type: ignore
 
-                # =========================
-                # CHUNK CACHE — проверяем до генерации
-                # =========================
-                # ВАЖНО: rvc_* уже вынуты из preset (нельзя передавать в
-                # XTTS inference), поэтому для кэша собираем ОТДЕЛЬНЫЙ
-                # словарь с их учётом — иначе кэш не отличит "тот же
-                # текст, но с другой моделью/настройками RVC (или вообще
-                # без RVC)" и подставит чужой результат.
-                cache_preset = dict(preset)
-                cache_preset["_rvc_enable"] = rvc_enable
-                cache_preset["_rvc_model"] = rvc_model
-                cache_preset["_rvc_index_rate"] = rvc_index_rate
-                cache_preset["_rvc_pitch_shift"] = rvc_pitch_shift
-                cache_preset["_rvc_f0_method"] = rvc_f0_method
+                qc_enabled = bool((quality_params or {}).get("qc_enabled", True))
+                lang_split = (quality_params or {}).get("lang_split_enabled", True)
                 cache_key = _chunk_cache_key(
-                    chunk,
+                    clean_chunk,
                     lang,
-                    cache_preset,
+                    preset,
                     speed_value,
-                    ref_path,
                     conductor_active=ai_conductor_enabled,
+                    reference_hash=ref_hash,
+                    model_hash=model_hash,
+                    language_split=bool(language == "auto" and lang_split),
+                    qc_enabled=qc_enabled,
                 )
-                cached = _chunk_cache_get(output_dir, cache_key)
+                # Until RVC model, index and trust identities are versioned,
+                # never reuse converted chunks or cache an RVC fallback.
+                cached = None if rvc_enable else _chunk_cache_get(output_dir, cache_key)
 
                 if cached:
                     import shutil
@@ -687,6 +707,9 @@ def run_tts(
 
                         while not _infer_done.wait(timeout=0.1):
                             if cancelled():
+                                # Inference cannot be interrupted safely. Wait for it
+                                # to finish before the queue can reuse this model.
+                                _infer_done.wait()
                                 raise _Cancelled()
 
                         if cancelled():
@@ -700,7 +723,7 @@ def run_tts(
                             raise RuntimeError(f"Inference returned invalid result: {out!r}")
 
                         candidate = out["wav"]
-                        if hasattr(candidate, "device"):
+                        if callable(getattr(candidate, "cpu", None)):
                             candidate = candidate.cpu()
 
                         has_repeats = _detect_repeats(candidate)
@@ -719,7 +742,10 @@ def run_tts(
                             sub_preset["temperature"] = min(sub_preset["temperature"] + 0.05, 0.95)
 
                     if sub_wav is None:
-                        print(f"[QC] sub '{sub_text}' — all attempts failed, using last result")
+                        if qc_enabled:
+                            raise RuntimeError(
+                                f"Chunk {i + 1} failed audio quality checks after {max_attempts} attempts"
+                            )
                         sub_wav = candidate
 
                     if sub_wav is not None:
@@ -746,10 +772,10 @@ def run_tts(
                 # а не параметр самой генерации, поэтому применяется
                 # здесь, к уже записанному wav-файлу чанка, а не внутри
                 # tts_model.inference().
-                if rvc_enable and rvc_model:
+                if rvc_enable:
+                    if not rvc_model:
+                        raise RuntimeError("RVC is enabled but no model is selected")
                     try:
-                        from engine.rvc_pipeline import RVCPipelineError
-
                         rvc_processor = get_rvc_processor()
                         rvc_processor.run_inference_via_lib(
                             input_path=chunk_path,
@@ -759,15 +785,10 @@ def run_tts(
                             pitch_shift=rvc_pitch_shift,
                             f0_method=rvc_f0_method,
                         )
-                    except RVCPipelineError as rvc_err:
-                        # Не роняем всю генерацию из-за RVC — отдаём
-                        # чистый XTTS-звук и явно предупреждаем в консоли.
-                        print(f"[RVC] Конвертация не применена: {rvc_err}")
                     except Exception as rvc_err:
-                        print(f"[RVC] Неожиданная ошибка постобработки: {rvc_err}")
-
-                # сохраняем в кэш
-                _chunk_cache_set(output_dir, cache_key, chunk_path)
+                        raise RuntimeError(f"RVC conversion failed: {rvc_err}") from rvc_err
+                else:
+                    _chunk_cache_set(output_dir, cache_key, chunk_path)
 
                 chunk_items.append(
                     {

@@ -5,7 +5,7 @@ Coqui Public Model License (см. issue #4). Это тот же диалог, ч
 старте приложения, но пригодный для показа поверх любого родительского
 окна:
 
-  * ``gui.py`` — стартовый экран (там, сессией падение не лечим — см. gui.py);
+  * ``gui.py`` — стартовый экран;
   * ``engine/gui/generation.py`` — предполётная проверка перед постановкой
     задачи в очередь и показ поверх главного окна при ``CoquiTosNotAgreedError``;
   * ``engine/batch_window.py`` / ``engine/gui/batch_window.py`` — та же

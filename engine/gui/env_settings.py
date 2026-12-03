@@ -25,41 +25,31 @@ root = None
 
 # ── ГЛОБАЛЬНЫЙ ЛОК УСТАНОВКИ (предотвращает одновременные pip install) ──
 # Используется всеми точками входа: startup recovery, settings buttons, rvc_setup, torch_setup
-_INSTALL_LOCK = threading.RLock()
-_INSTALL_STATE = {"running": False, "type": None, "cancelled": False}
+from engine.install_lock import INSTALL_LOCK
+
+_INSTALL_STATE = {"cancelled": False}
 
 
 def _acquire_install_lock(install_type: str) -> bool:
-    """Пытается захватить лок установки.
-    Возвращает True если лок получен, False если другая установка уже идёт.
-    """
-    global _INSTALL_STATE
-    acquired = _INSTALL_LOCK.acquire(blocking=False)
+    acquired = INSTALL_LOCK.acquire(install_type)
     if acquired:
-        _INSTALL_STATE = {"running": True, "type": install_type, "cancelled": False}
-        return True
-    return False
+        _INSTALL_STATE["cancelled"] = False
+    return acquired
 
 
 def _release_install_lock():
-    """Освобождает лок установки."""
-    global _INSTALL_STATE
-    _INSTALL_STATE = {"running": False, "type": None, "cancelled": False}
-    _INSTALL_LOCK.release()
+    INSTALL_LOCK.release()
 
 
 def _is_install_running() -> bool:
-    """Проверяет, идёт ли какая-то установка."""
-    return _INSTALL_STATE.get("running", False)
+    return INSTALL_LOCK.running
 
 
 def _get_current_install_type() -> str:
-    """Возвращает тип текущей установки или пустую строку."""
-    return _INSTALL_STATE.get("type", "")
+    return INSTALL_LOCK.kind
 
 
 def _set_install_cancelled():
-    """Помечает текущую установку как отменённую."""
     _INSTALL_STATE["cancelled"] = True
 
 
@@ -67,10 +57,10 @@ def _set_install_cancelled():
 # Используется в gui.py (startup recovery) и env_settings.py (recovery flow)
 # Единый источник истины — исключает расхождения при добавлении пакетов.
 PACKAGE_PIP_SPEC = {
-    "torch": "torch==2.11.0 torchaudio==2.11.0 torchvision==0.26.0",
-    "torchaudio": "torchaudio==2.11.0",
-    "torchvision": "torchvision==0.26.0",
-    "tts": "coqui-tts",
+    "torch": "torch==2.2.2 torchaudio==2.2.2 torchvision==0.17.2",
+    "torchaudio": "torchaudio==2.2.2",
+    "torchvision": "torchvision==0.17.2",
+    "tts": "TTS==0.22.0",
     "numpy": "numpy==1.26.4",
     "pygame": "pygame",
     "customtkinter": "customtkinter",
@@ -550,7 +540,7 @@ class EnvSettingsWindow(ctk.CTkToplevel):
         gpu_name = gpu_info.get("name", "не определено")
         gpu_text = f"{gpu_vendor}: {gpu_name}"
         if gpu_info.get("cuda_version"):
-            gpu_text += f" (CUDA: {gpu_info['cuda_version']})"
+            gpu_text += f" (CUDA драйвера: {gpu_info['cuda_version']})"
 
         lbl_gpu = ctk.CTkLabel(
             sec_accel,
@@ -573,9 +563,11 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                 if variant is None:
                     lbl_text = t("torch_variant_not_defined")
                 else:
-                    lbl_text = {"cu128": "NVIDIA CUDA 12.8 (GPU)", "cpu": "CPU"}.get(
-                        variant, variant
-                    )
+                    lbl_text = {
+                        "cu121": "NVIDIA CUDA 12.1 (GPU)",
+                        "cu128": "NVIDIA CUDA 12.8 (GPU)",
+                        "cpu": "CPU",
+                    }.get(variant, variant)
                 if self.lbl_torch_var.winfo_exists():
                     self.lbl_torch_var.configure(text=f"{t('lbl_current_torch')} {lbl_text}")
             except Exception:
@@ -594,19 +586,11 @@ class EnvSettingsWindow(ctk.CTkToplevel):
 
         pref_val = self.settings.get("torch_device_preference", "gpu")
 
-        # Защитная блокировка: если GPU-ускорение физически не доступно в установленной сборке,
-        # предпочитаемый режим принудительно переключается на CPU.
-        torch_stat = env_setup.torch_status()
-        if pref_val == "gpu" and not torch_stat.get("cuda_available"):
-            pref_val = "cpu"
-            self.settings["torch_device_preference"] = "cpu"
-            save_settings(self.settings)
-
         def on_pref_changed(value):
             if value == t("opt_pref_gpu"):
                 status = env_setup.torch_status()
                 # Разрешаем включать GPU только если библиотеки CUDA успешно импортированы и работают!
-                if not status.get("cuda_available"):
+                if not status.get("cuda_available") or not status.get("cuda_kernel_ok"):
                     gpu = env_setup.detect_gpu()
                     if gpu.get("vendor") != "nvidia":
                         mb.showerror(
@@ -637,7 +621,7 @@ class EnvSettingsWindow(ctk.CTkToplevel):
         self.btn_gpu = ctk.CTkButton(
             sec_accel,
             text=t("btn_install_gpu"),
-            command=lambda: start_install("cu128"),
+            command=lambda: start_install("cu121"),
             fg_color=bg_active,
             hover_color=bg_hover,
             text_color=text_main,
@@ -703,10 +687,10 @@ class EnvSettingsWindow(ctk.CTkToplevel):
 
         self.dependency_pip = {
             "numpy": "numpy==1.26.4",
-            "torch": "torch==2.11.0 torchaudio==2.11.0 torchvision==0.26.0",
-            "torchaudio": "torchaudio==2.11.0",
-            "torchvision": "torchvision==0.26.0",
-            "tts": "coqui-tts",
+            "torch": "torch==2.2.2 torchaudio==2.2.2 torchvision==0.17.2",
+            "torchaudio": "torchaudio==2.2.2",
+            "torchvision": "torchvision==0.17.2",
+            "tts": "TTS==0.22.0",
             "soundfile": "soundfile",
             "pygame": "pygame",
             "customtkinter": "customtkinter",
@@ -757,19 +741,25 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                         self._post_progress_text(line)
                         set_status(line)
 
-                    if pkg_key == "torch":
+                    if pkg_key in ("torch", "torchaudio", "torchvision"):
+                        from engine.env_core.diagnostics import _resolve_recovery_torch_variant
+
+                        installed_variant, _ = _resolve_recovery_torch_variant()
                         env_setup.install_torch(
-                            progress_cb=progress_cb, resume=False, variant="cpu"
+                            progress_cb=progress_cb,
+                            resume=False,
+                            variant=installed_variant,
+                            _lock_held=True,
                         )
                     elif pkg_key == "rvc_python":
-                        env_setup.install_rvc(progress_cb=progress_cb)
+                        env_setup.install_rvc(progress_cb=progress_cb, _lock_held=True)
                     else:
                         cmd = [
                             env_setup.PYTHON_EXE,
                             "-m",
                             "pip",
                             "install",
-                            pip_spec,
+                            *pip_spec.split(),
                             "--target",
                             env_setup.SITE_PACKAGES,
                             "--upgrade",
@@ -807,7 +797,6 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                             f"Пакет '{pkg_key}' успешно восстановлен!",
                             parent=self,
                         )
-                        _release_install_lock()
 
                     self._post_ui(success_done)
                 except Exception as e:
@@ -825,9 +814,10 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                             f"Не удалось восстановить {pkg_key}:\n{err_msg}",
                             parent=self,
                         )
-                        _release_install_lock()
 
                     self._post_ui(failed_done)
+                finally:
+                    _release_install_lock()
 
             self._start_worker(_install_thread)
 
@@ -1132,8 +1122,19 @@ class EnvSettingsWindow(ctk.CTkToplevel):
 
             if not failed and not broken_optional:
                 torch_stat = env_setup.torch_status()
-                cuda_str = "Да" if torch_stat.get("cuda_available") else "Нет"
-                msg = t("msg_diagnostics_success", torch_stat.get("version", "2.11.0"), cuda_str)
+                cuda_str = "Да" if torch_stat.get("cuda_kernel_ok") else "Нет"
+                if (
+                    not torch_stat.get("installed")
+                    or not torch_stat.get("versions_match")
+                    or (torch_stat.get("cuda_available") and not torch_stat.get("cuda_kernel_ok"))
+                ):
+                    mb.showwarning(
+                        t("msg_diagnostics_title"),
+                        f"Проверка PyTorch/CUDA не пройдена: {torch_stat}",
+                        parent=self,
+                    )
+                    return
+                msg = t("msg_diagnostics_success", torch_stat.get("version", "2.2.2"), cuda_str)
                 mb.showinfo(t("msg_diagnostics_title"), msg, parent=self)
             elif not failed and broken_optional:
                 # Критичные компоненты в порядке, но опциональный модуль
@@ -1214,7 +1215,9 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                         self._post_progress_text(line)
                         set_status(line)
 
-                    restored = env_setup.run_error_recovery(progress_cb=progress_cb)
+                    restored = env_setup.run_error_recovery(
+                        progress_cb=progress_cb, _lock_held=True
+                    )
 
                     def success_done():
                         enable_buttons()
@@ -1240,7 +1243,6 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                                 "Не удалось восстановить пакеты. Проверьте соединение с интернетом.",
                                 parent=self,
                             )
-                        _release_install_lock()
 
                     self._post_ui(success_done)
                 except Exception as e:
@@ -1256,9 +1258,10 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                             f"Не удалось выполнить восстановление:\n{err_msg}",
                             parent=self,
                         )
-                        _release_install_lock()
 
                     self._post_ui(failed_done)
+                finally:
+                    _release_install_lock()
 
             self._start_worker(_recovery_thread)
 
@@ -1331,7 +1334,7 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                     set_progress(pct)
 
         def start_install(variant, resume=False):
-            if variant == "cu128":
+            if variant == "cu121":
                 gpu = env_setup.detect_gpu()
                 if gpu.get("vendor") != "nvidia":
                     mb.showerror(
@@ -1361,7 +1364,7 @@ class EnvSettingsWindow(ctk.CTkToplevel):
             if not resume:
                 warning_msg = t(
                     "torch_install_warning",
-                    {"cu128": "GPU (CUDA)", "cpu": "CPU"}.get(variant, variant),
+                    {"cu121": "GPU (CUDA)", "cpu": "CPU"}.get(variant, variant),
                 )
                 confirmed = mb.askyesno(t("update_title"), warning_msg, parent=self)
                 if not confirmed:
@@ -1391,7 +1394,7 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                 set_status(t("status_torch_setup", variant))
                 try:
                     status = env_setup.install_torch(
-                        progress_cb=progress_cb, resume=resume, variant=variant
+                        progress_cb=progress_cb, resume=resume, variant=variant, _lock_held=True
                     )
 
                     def success_done():
@@ -1407,7 +1410,6 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                         mb.showinfo(
                             t("update_done_title"), t("torch_install_success", variant), parent=self
                         )
-                        _release_install_lock()
 
                     self._post_ui(success_done)
                 except Exception as e:
@@ -1427,9 +1429,10 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                                 t("torch_install_failed", err_msg),
                                 parent=self,
                             )
-                        _release_install_lock()
 
                     self._post_ui(failed_done)
+                finally:
+                    _release_install_lock()
 
             self._start_worker(_install_thread)
 
@@ -1510,8 +1513,17 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                 if getattr(self, "install_running", False):
                     if self.active_controls_frame.winfo_exists():
                         self.active_controls_frame.pack(fill="x", padx=15, pady=(5, 10))
+                    kind = _get_current_install_type()
+                    cancellable = kind.startswith("torch:") or kind in (
+                        "targeted:torch",
+                        "targeted:torchaudio",
+                        "targeted:torchvision",
+                    )
                     if self.btn_stop.winfo_exists():
-                        self.btn_stop.pack(side="left", expand=True, fill="x")
+                        if cancellable:
+                            self.btn_stop.pack(side="left", expand=True, fill="x")
+                        else:
+                            self.btn_stop.pack_forget()
                     if self.btn_resume.winfo_exists():
                         self.btn_resume.pack_forget()
                 else:
@@ -1519,6 +1531,7 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                     has_checkpoint = checkpoint.get("stage") in (
                         "downloading",
                         "cleaned",
+                        "installing",
                         "verifying",
                     )
                     if has_checkpoint:

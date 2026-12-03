@@ -111,6 +111,13 @@ def clear_diagnostics_cache():
 
 
 def clean_pip_download_cache() -> bool:
+    from engine.install_lock import installation
+
+    with installation("pip cache cleanup"):
+        return _clean_pip_download_cache()
+
+
+def _clean_pip_download_cache() -> bool:
     """
     Полностью очищает скачанный pip-кэш и временные файлы сборки
     (python/pip_cache и python/temp).
@@ -163,12 +170,10 @@ def parse_requirements_txt() -> dict:
 
 
 def get_python_env_info() -> dict:
-    from engine.env_core.llama_setup import get_site_packages
-
     info = {
         "executable": PYTHON_EXE,
         "version": sys.version.replace("\n", " "),
-        "site_packages": get_site_packages(),
+        "site_packages": [SITE_PACKAGES],
         "target": SITE_PACKAGES,
         "pip_version": None,
         "pip_show": None,
@@ -501,12 +506,7 @@ def run_full_diagnostics(force_refresh=False) -> dict:
     убирает эту проблему в принципе — диагностика больше никогда не держит
     лок в процессе приложения.
     """
-    # ── 0. Самолечение: убираем теневой бэкпорт dataclasses, который
-    # теневым образом перекрывает stdlib и ломает импорт torch/torchvision
-    # и сами подпроцессы pip. Очистка с диска гарантирует, что свежие
-    # процессы (включая подпроцесс диагностики и следующий запуск)
-    # используют стандартный dataclasses. ──
-    _clean_dataclasses_backport()
+    # Diagnostics must not delete installed files; recovery performs repairs explicitly.
 
     # ── 1. Проверяем и валидируем кэш ──
     if not force_refresh:
@@ -533,11 +533,8 @@ def run_full_diagnostics(force_refresh=False) -> dict:
             write_log(f"[Diagnostics] Ошибка проверки кэша диагностики: {e}")
 
     write_log("[Diagnostics] Запуск полного сканирования библиотек в изолированном процессе...")
-    clean_site_packages = SITE_PACKAGES.replace("\\", "/")
-
-    probe_script = (
-        """import sys, json
-sys.path.insert(0, r'%s')
+    probe_script = """import sys, json
+sys.path.insert(0, sys.argv[1])
 results = {}
 _SKIP_MSG = "SKIPPED: ожидает починки numpy (зависит от него на импорте)"
 
@@ -643,8 +640,6 @@ except Exception as e:
 
 print("SUB_RESULT=" + json.dumps(results))
 """
-        % clean_site_packages
-    )
 
     _ALL_KEYS = (
         "numpy",
@@ -667,7 +662,11 @@ print("SUB_RESULT=" + json.dumps(results))
         # лёгкие llama_cpp/rvc_python) — здесь же в холодном сабпроцессе
         # с нуля импортируются torch/TTS, это заметно дольше.
         proc = subprocess.run(
-            [PYTHON_EXE, "-c", probe_script], capture_output=True, text=True, timeout=90, env=env
+            [PYTHON_EXE, "-c", probe_script, SITE_PACKAGES],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            env=env,
         )
         out = proc.stdout or ""
         found = False
@@ -758,6 +757,15 @@ def save_safe_files_cache(data: dict):
 
 
 def scan_for_garbage(mode="fast", progress_cb=None) -> dict:
+    from engine.install_lock import installation
+    from engine.install_transaction import EnvironmentTransaction
+
+    with installation("quarantine scan"):
+        EnvironmentTransaction(SITE_PACKAGES).recover()
+        return _scan_for_garbage(mode, progress_cb)
+
+
+def _scan_for_garbage(mode="fast", progress_cb=None) -> dict:
     def emit(line):
         if progress_cb:
             progress_cb(line)
@@ -1008,6 +1016,13 @@ def scan_for_garbage(mode="fast", progress_cb=None) -> dict:
 
 
 def finalize_deletion(quarantined_list: list) -> int:
+    from engine.install_lock import installation
+
+    with installation("quarantine deletion"):
+        return _finalize_deletion(quarantined_list)
+
+
+def _finalize_deletion(quarantined_list: list) -> int:
     cache = load_safe_files_cache()
     deleted_count = 0
     now = time.time()
@@ -1075,6 +1090,8 @@ def _detect_installed_torch_suffix() -> Optional[str]:
                     for line in f:
                         if line.lower().startswith("version:"):
                             ver = line.split(":", 1)[1].strip().lower()
+                            if "+cu121" in ver:
+                                return "cu121"
                             if "+cu128" in ver:
                                 return "cu128"
                             if "+cpu" in ver:
@@ -1108,7 +1125,7 @@ def _resolve_recovery_torch_variant() -> tuple:
         from engine.env_core import torch_setup
 
         v = torch_setup.get_installed_torch_variant()
-        if v in ("cu128", "cpu"):
+        if v in ("cu121", "cu128", "cpu"):
             return v, torch_setup._TORCH_INDEX_URLS[v]
     except Exception:
         pass
@@ -1139,10 +1156,9 @@ def _torch_already_ok(variant: str) -> bool:
     if not st.get("installed"):
         return False
     ver = (st.get("version") or "").lower()
-    if variant == "cu128":
-        return "+cu128" in ver
-    # cpu: подходит и нейтральная, и +cpu версия; cu128 — нет.
-    return "+cu128" not in ver
+    if variant.startswith("cu"):
+        return "+" + variant in ver
+    return "+cu" not in ver
 
 
 def _get_av_pin() -> str:
@@ -1316,7 +1332,16 @@ def _torchvision_error_is_av_related(err_text) -> bool:
     return False
 
 
-def run_error_recovery(progress_cb=None) -> list:
+def run_error_recovery(progress_cb=None, *, _lock_held=False) -> list:
+    from engine.install_lock import installation
+    from engine.install_transaction import EnvironmentTransaction
+
+    with installation("recovery", already_held=_lock_held):
+        EnvironmentTransaction(SITE_PACKAGES).recover()
+        return _run_error_recovery(progress_cb)
+
+
+def _run_error_recovery(progress_cb=None) -> list:
     """
     Устранение ошибок: сканирует историю удалений в кэше,
     определяет пострадавшие питоновские пакеты и запускает их переустановку через pip.
@@ -1384,10 +1409,10 @@ def run_error_recovery(progress_cb=None) -> list:
 
     # Дефолтная таблица сопоставления (зафиксирована жестко на стабильные версии из вашего requirements.txt)
     package_mapping = {
-        "torch": "torch==2.11.0+cu128 torchaudio==2.11.0+cu128 torchvision==0.26.0+cu128",
-        "torchaudio": "torchaudio==2.11.0+cu128",
-        "torchvision": "torchvision==0.26.0+cu128",
-        "tts": "coqui-tts==0.27.5",
+        "torch": "torch==2.2.2 torchaudio==2.2.2 torchvision==0.17.2",
+        "torchaudio": "torchaudio==2.2.2",
+        "torchvision": "torchvision==0.17.2",
+        "tts": "TTS==0.22.0",
         "numpy": "numpy==1.26.4",
         "pygame": "pygame==2.6.1",
         "customtkinter": "customtkinter==6.0.0",
@@ -1424,7 +1449,8 @@ def run_error_recovery(progress_cb=None) -> list:
     key_to_files = {}
     for f in deleted:
         pkg_folder = f.get("package", "unknown").lower()
-        for key, pip_spec in package_mapping.items():
+        for key in sorted(package_mapping, key=len, reverse=True):
+            pip_spec = package_mapping[key]
             # Учитываем оба варианта разделителя: ключ словаря использует
             # подчёркивание (rvc_python), а поле package — дефис (rvc-python)
             # либо наоборот, в зависимости от того, кто заполнял кэш удалений.
@@ -1465,6 +1491,7 @@ def run_error_recovery(progress_cb=None) -> list:
     # чтобы не «восстанавливать» рабочие пакеты при каждом запуске.
     resolved_ids = set()
     seen_specs = set()
+    torch_family_restored = False
 
     for key, pkg in sorted(matched_specs.items()):
         if pkg in seen_specs:
@@ -1496,7 +1523,7 @@ def run_error_recovery(progress_cb=None) -> list:
             try:
                 from engine.env_core import rvc_setup
 
-                status = rvc_setup.install_rvc(progress_cb=progress_cb)
+                status = rvc_setup.install_rvc(progress_cb=progress_cb, _lock_held=True)
                 if status and status.get("installed"):
                     emit("✅ RVC (rvc-python + зависимости) успешно восстановлен.")
                     restored.append(pkg)
@@ -1529,7 +1556,11 @@ def run_error_recovery(progress_cb=None) -> list:
         # импортируется (True), пропускаем и вычищаем из кэша удалений.
         # torch обрабатывается отдельно ниже (семейство из 3 пакетов,
         # проверяем каждый под-компонент по отдельности).
-        if key != "torch" and live is not None and live.get(key) is True:
+        if (
+            key not in ("torch", "torchaudio", "torchvision")
+            and live is not None
+            and live.get(key) is True
+        ):
             emit(
                 f"⏭️ {key} уже работает в системе — пропускаю восстановление "
                 f"(устаревшая запись в кэше удалений)."
@@ -1540,182 +1571,43 @@ def run_error_recovery(progress_cb=None) -> list:
         emit(f"Восстанавливаю пакет {pkg} через pip...")
 
         pkg_specs = pkg.split()
-        first_spec = pkg_specs[0].lower()
 
-        # ── АДАПТИВНАЯ обработка torch-семейства (torch / torchaudio / torchvision) ──
-        # Берём вариант, УЖЕ стоящий в окружении (cpu/cu128), и ставим
-        # соответствующий wheel, чтобы не перекачивать 2.7 ГБ cu128, когда
-        # фактически установлен cpu.
-        # Триггер — ЯВНЫЕ префиксы torch-семейства (torch== / torchaudio== /
-        # torchvision==), а НЕ подстрока "torch": иначе "torchvision" попадал
-        # в эту ветку и тормозил восстановление самого torchvision (он
-        # проверял бы импорт torch, а не torchvision, и пропускал починку).
-        # Каждый под-компонент пропускаем переустановку, ТОЛЬКО если ОН САМ
-        # уже работает (torch — экономим до 2.7 ГБ; torchaudio/torchvision —
-        # они небольшие, но тоже незачем «чинить» рабочее).
-        specs_lower = [s.lower() for s in pkg_specs]
-        is_torch_family = (
-            any(s.startswith("torch==") for s in specs_lower)
-            or any(s.startswith("torchaudio==") for s in specs_lower)
-            or any(s.startswith("torchvision==") for s in specs_lower)
-        )
+        is_torch_family = key in ("torch", "torchaudio", "torchvision")
         if is_torch_family:
-            tvariant, tindex = _resolve_recovery_torch_variant()
-
-            try:
-                from engine.env_core.torch_setup import (
-                    TORCH_VERSION,
-                    TORCHAUDIO_VERSION,
-                    TORCHVISION_VERSION,
-                )
-            except Exception as imp_err:
-                emit(
-                    f"⚠️ Не удалось получить версии torch из torch_setup: {imp_err} "
-                    f"— использую значения по умолчанию."
-                )
-                TORCH_VERSION, TORCHAUDIO_VERSION, TORCHVISION_VERSION = (
-                    "2.11.0",
-                    "2.11.0",
-                    "0.26.0",
-                )
-
-            suffix = "+cu128" if tvariant == "cu128" else "+cpu"
-            # torch пропускаем переустановку, только если он сам уже в норме
-            # (чтобы не перекачивать 2.7 ГБ зря при починке torchvision/soundfile).
-            torch_ok = False
-            if any(s.startswith("torch==") for s in specs_lower):
-                torch_ok = _torch_already_ok(tvariant)
-            # Подстраховка живой диагностикой: если torch и так импортируется,
-            # точно не перекачиваем его.
-            if live is not None and live.get("torch") is True:
-                torch_ok = True
-
-            # ── ПРЕД-ЛЕЧЕНИЕ av перед torchvision ──
-            # Если torchvision «сломан» из-за av.logging, переустановка
-            # самого torchvision ничего не даст (pip success + тот же
-            # AttributeError). Сначала чиним av; если после этого
-            # torchvision уже импортируется — не трогаем его wheel.
-            needs_tv = any(s.startswith("torchvision==") for s in specs_lower)
-            tv_live_err = live.get("torchvision") if live is not None else None
-            if needs_tv and tv_live_err is not True:
-                if _torchvision_error_is_av_related(tv_live_err) or not _av_is_compatible():
-                    emit(
-                        "🔎 torchvision не импортируется, причина связана с PyAV "
-                        f"(детали: {tv_live_err!r}). Чиню av ДО torchvision..."
-                    )
-                    _repair_av_for_torchvision(progress_cb=progress_cb)
-                    # Перепроверяем torchvision после починки av — возможно,
-                    # сам torchvision-wheel цел и переустанавливать не нужно.
-                    try:
-                        recheck = run_full_diagnostics(force_refresh=True)
-                        if recheck.get("torchvision") is True:
-                            emit(
-                                "✅ После починки PyAV torchvision снова импортируется — "
-                                "wheel torchvision не трогаю."
-                            )
-                            # Обновляем live, чтобы ниже skip torchvision.
-                            if live is not None:
-                                live["torchvision"] = True
-                            # Если в matched_specs был только torchvision и он
-                            # уже ок — new_specs может стать пустым (см. ниже).
-                    except Exception as re_err:
-                        write_log(f"[Recovery] recheck после av-repair: {re_err}")
-
-            new_specs = []
-            for s in pkg_specs:
-                sl = s.lower()
-                if sl.startswith("torch=="):
-                    if torch_ok:
-                        continue  # torch уже работает — не перекачиваем (экономим до 2.7 ГБ)
-                    new_specs.append(f"torch=={TORCH_VERSION}{suffix}")
-                elif sl.startswith("torchaudio=="):
-                    if live is not None and live.get("torchaudio") is True:
-                        continue  # torchaudio уже работает — не трогаем
-                    new_specs.append(f"torchaudio=={TORCHAUDIO_VERSION}{suffix}")
-                elif sl.startswith("torchvision=="):
-                    if live is not None and live.get("torchvision") is True:
-                        continue  # torchvision уже работает — не трогаем
-                    new_specs.append(f"torchvision=={TORCHVISION_VERSION}{suffix}")
-                else:
-                    new_specs.append(s)
-
-            if not new_specs:
-                # torch-семейство целиком уже в норме (напр. в спецификации
-                # только torch и он работает) — пропускаем без скачивания.
-                emit(
-                    f"⏭️ torch-семейство ({tvariant}) уже установлено и работает — "
-                    f"пропускаю переустановку (без повторного скачивания)."
-                )
-                restored.append(pkg)
+            if torch_family_restored:
                 resolved_ids.update(id(f) for f in files)
                 continue
+            # Repair as a coherent stack, not individual wheels from a different index.
+            try:
+                from engine.env_core.torch_setup import install_torch
 
-            emit(f"🔧 Восстанавливаю torch-семейство ({tvariant}) адаптивно — индекс: {tindex}")
-            # subprocess.Popen со списком аргументов НЕ делает shell-парсинг,
-            # поэтому каждая спецификация — отдельный элемент списка.
-            #
-            # ВАЖНО: --upgrade обязателен. За --force-reinstall при
-            # --target отвечает не он, а именно --upgrade — без него pip
-            # видит уже существующую папку пакета в целевой директории и
-            # печатает "Target directory ... already exists. Specify
-            # --upgrade to force replacement.", возвращает код 0 и НИЧЕГО
-            # не меняет (буквальная формулировка предупреждения pip). Раньше
-            # здесь стоял только --force-reinstall, из-за чего восстановление
-            # битого/устаревшего torchvision структурно не могло сработать —
-            # даже без единой блокировки файла команда сама по себе ничего
-            # не заменяла.
-            cmd = [
-                PYTHON_EXE,
-                "-m",
-                "pip",
-                "install",
-                *new_specs,
-                "--target",
-                SITE_PACKAGES,
-                "--upgrade",
-                "--force-reinstall",
-                "--no-deps",
-                "--extra-index-url",
-                tindex,
-                # Без --no-cache-dir: --force-reinstall гарантирует
-                # переустановку файлов, но pip возьмёт уже скачанный wheel
-                # (например torch ~2.7 ГБ для cu128) из локального
-                # PIP_CACHE_DIR вместо повторной закачки с сервера.
-            ]
-        else:
-            # ВАЖНО: pkg может содержать НЕСКОЛЬКО спецификаций через пробел
-            # (например "soundfile==0.14.0"). subprocess.Popen со списком
-            # аргументов НЕ делает shell-парсинг, поэтому строку нужно
-            # явно разбить на отдельные элементы, иначе pip получит один
-            # невалидный requirement и install провалится.
-            cmd = [
-                PYTHON_EXE,
-                "-m",
-                "pip",
-                "install",
-                *pkg_specs,
-                "--target",
-                SITE_PACKAGES,
-                "--upgrade",
-                "--no-deps",
-                "--force-reinstall",
-            ]
+                variant, _ = _resolve_recovery_torch_variant()
+                if variant not in ("cpu", "cu121"):
+                    raise RuntimeError(
+                        f"Сборка {variant} несовместима с замороженным PyTorch 2.2.2; требуется ручная проверка"
+                    )
+                install_torch(progress_cb=progress_cb, variant=variant, _lock_held=True)
+                restored.append(pkg)
+                torch_family_restored = True
+                resolved_ids.update(id(f) for f in files)
+            except Exception as exc:
+                emit(f"❌ Не удалось восстановить torch-семейство: {exc}")
+            continue
+        cmd = [
+            PYTHON_EXE,
+            "-m",
+            "pip",
+            "install",
+            *pkg_specs,
+            "--target",
+            SITE_PACKAGES,
+            "--upgrade",
+            "--no-deps",
+            "--force-reinstall",
+        ]
 
-        # Ключи для проверки результата живой диагностикой ПОСЛЕ install —
-        # код возврата pip недостаточен (см. ниже), нужно знать, какие
-        # именно компоненты реально пытались восстановить.
-        if is_torch_family:
-            verify_keys = []
-            for s in new_specs:
-                sl = s.lower()
-                if sl.startswith("torch=="):
-                    verify_keys.append("torch")
-                elif sl.startswith("torchaudio=="):
-                    verify_keys.append("torchaudio")
-                elif sl.startswith("torchvision=="):
-                    verify_keys.append("torchvision")
-        else:
-            verify_keys = [key]
+        # Only mark recovery successful when the repaired component imports.
+        verify_keys = [key]
 
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
@@ -1790,8 +1682,8 @@ def run_error_recovery(progress_cb=None) -> list:
             if verify_live is not None:
                 confirmed = all(verify_live.get(k) is True for k in verify_keys)
             else:
-                # Живая диагностика недоступна — откатываемся к коду pip.
-                confirmed = proc.returncode == 0
+                # Живая диагностика недоступна — успех не подтверждён.
+                confirmed = False
 
             if confirmed:
                 emit(f"✅ Пакет {pkg} успешно восстановлен (подтверждено импортом).")
@@ -1817,44 +1709,6 @@ def run_error_recovery(progress_cb=None) -> list:
                     f"{', '.join(verify_keys)}. Детали: {details}"
                 )
 
-                # ── Пост-лечение: torchvision всё ещё падает на av ──
-                # Даже после reinstall torchvision import может падать
-                # из-за av.logging. Чиним av и перепроверяем — без этого
-                # recovery «успешно» ставит torchvision, но импорт остаётся
-                # сломанным, а пользователь видит ложную «блокировку файлов».
-                if (
-                    is_torch_family
-                    and "torchvision" in verify_keys
-                    and verify_live is not None
-                    and verify_live.get("torchvision") is not True
-                    and _torchvision_error_is_av_related(verify_live.get("torchvision"))
-                ):
-                    emit(
-                        "🔎 Импорт torchvision всё ещё падает на PyAV — "
-                        "запускаю пост-лечение av..."
-                    )
-                    if _repair_av_for_torchvision(progress_cb=progress_cb):
-                        try:
-                            post = run_full_diagnostics(force_refresh=True)
-                        except Exception:
-                            post = None
-                        if post is not None and all(post.get(k) is True for k in verify_keys):
-                            emit(f"✅ После починки PyAV пакет {pkg} подтверждён импортом.")
-                            restored.append(pkg)
-                            resolved_ids.update(id(f) for f in files)
-                        else:
-                            post_details = (
-                                "; ".join(
-                                    f"{k}: {post.get(k)!r}"
-                                    for k in verify_keys
-                                    if post is None or post.get(k) is not True
-                                )
-                                if post is not None
-                                else "диагностика недоступна"
-                            )
-                            emit(
-                                f"❌ После починки PyAV импорт всё ещё не подтверждён: {post_details}"
-                            )
             else:
                 emit(f"❌ Ошибка восстановления пакета {pkg} (код {proc.returncode}).")
         except Exception as e:
