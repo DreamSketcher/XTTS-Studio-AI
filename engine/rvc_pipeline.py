@@ -8,7 +8,6 @@ import sys
 import time
 from typing import Optional, Dict, Any
 
-
 # rvc-python/fairseq печатают много служебных INFO и print() прямо в консоль.
 # Глушим их только внутри вызова RVC; собственные краткие строки [RVC] выводим
 # снаружи этого контекста.
@@ -206,6 +205,44 @@ class RVCPipelineError(Exception):
     """Exception class for RVC Pipeline errors."""
 
     pass
+
+
+class RVCSelectionError(RVCPipelineError):
+    """Invalid or missing RVC selection, before any synthesis has started."""
+
+    def __init__(self, reason: str, model_path: str = ""):
+        self.reason = reason
+        self.model_path = model_path
+        if reason == "missing":
+            message = (
+                f"RVC-модель не найдена: {model_path}. "
+                "Выберите установленную модель в настройках качества или отключите RVC."
+            )
+        else:
+            message = (
+                "RVC включён, но модель не выбрана или имя модели некорректно. "
+                "Выберите установленную модель в настройках качества или отключите RVC."
+            )
+        super().__init__(message)
+
+
+def validate_rvc_selection(params, models_dir: str) -> None:
+    """Cheap preflight only: the inference path still checks trust and file content.
+
+    Do not implicitly turn off RVC: that would silently change the output voice.
+    """
+    params = params or {}
+    if not params.get("rvc_enable", False):
+        return
+    name = str(params.get("rvc_model") or "").strip()
+    if not name or name == "Не выбрана":
+        raise RVCSelectionError("selection")
+    try:
+        model_path, _ = _safe_model_paths(models_dir, name)
+    except RVCPipelineError as exc:
+        raise RVCSelectionError("selection") from exc
+    if not os.path.isfile(model_path):
+        raise RVCSelectionError("missing", model_path)
 
 
 class RVCNotAvailableError(Exception):

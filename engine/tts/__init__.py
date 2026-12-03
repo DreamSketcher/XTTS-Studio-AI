@@ -34,7 +34,6 @@ from engine.cpml_consent import (  # noqa: E402,F401
     set_coqui_tos_agreed,
 )
 
-
 # =========================
 # OPTIONAL BACKEND
 # =========================
@@ -260,6 +259,11 @@ def run_tts(
     gen_start = time.time()
 
     try:
+        if cancelled():
+            raise _Cancelled()
+        from engine.rvc_pipeline import validate_rvc_selection
+
+        validate_rvc_selection(quality_params, path("models", "rvc"))
         tts = get_tts()
 
         # =========================

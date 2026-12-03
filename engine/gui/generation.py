@@ -4,6 +4,7 @@ callback обновления интерфейса, предзагрузка м�
 (перенесено из gui.py: on_task_update, _on_task_done, _on_task_error,
 _preload_model, start_preload_thread, cancel_task, generate
 + состояние current_task / current_text_snapshot / model_ready)."""
+
 import os
 import re
 import threading
@@ -21,6 +22,7 @@ from engine.logging_utils import write_log
 from engine.history_store import _save_history
 from engine.gui import textbox
 from engine.gui.license_consent import confirm_coqui_tos
+from engine.gui.rvc_validation import confirm_rvc_selection
 from engine.gui.statusbar import set_status, set_stage, set_progress
 from engine.gui.textbox import (
     lock_textbox,
@@ -424,6 +426,13 @@ def generate():
     if not ref or not os.path.isfile(ref):
         messagebox.showerror("❌", t("dlg_error_no_ref"))
         return
+    quality_name = quality_var.get()
+    if quality_name not in quality_params:
+        quality_name = "Высокое качество"
+        quality_var.set(quality_name)
+    params = quality_params[quality_name]
+    if not confirm_rvc_selection({k: v.get() for k, v in params.items()}, parent=root):
+        return
     # Предполётная проверка CPML: не ставим заведомо обречённую задачу в
     # очередь без явного согласия (issue #4). Отказ — генерация не начнётся.
     if not confirm_coqui_tos(parent=root, source="generation-dialog"):
@@ -437,11 +446,6 @@ def generate():
         pass
     clear_chunk_highlight()
     lock_textbox()
-    quality_name = quality_var.get()
-    if quality_name not in quality_params:
-        quality_name = "Высокое качество"
-        quality_var.set(quality_name)
-    params = quality_params[quality_name]
     current_task = Task(
         text=text,
         raw_text=raw_text.strip(),

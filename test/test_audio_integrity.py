@@ -254,6 +254,9 @@ def test_cache_invalidated_when_reference_or_spoken_text_changes(pipeline, tmp_p
 
 def test_rvc_error_is_not_silent_or_cached(pipeline, tmp_path, monkeypatch):
     ref, calls, _ = pipeline
+    model_dir = tmp_path / "models" / "rvc"
+    model_dir.mkdir(parents=True)
+    (model_dir / "test.pth").write_bytes(b"fake")
     processor = SimpleNamespace(
         run_inference_via_lib=lambda **_: (_ for _ in ()).throw(ValueError("bad model"))
     )
@@ -302,3 +305,14 @@ def test_cancel_waits_for_inflight_inference(pipeline):
         release.set()
         worker.join(5)
     assert results == [None]
+
+
+def test_missing_rvc_is_rejected_before_xtts_load(pipeline, tmp_path, monkeypatch):
+    ref, calls, _ = pipeline
+    loaded = []
+    monkeypatch.setattr(tts, "get_tts", lambda: loaded.append(True))
+    with pytest.raises(RuntimeError, match="RVC-модель не найдена") as error:
+        tts.run_tts("Hello", str(ref), quality_params={"rvc_enable": True, "rvc_model": "missing"})
+    assert "отключите RVC" in str(error.value)
+    assert not loaded and not calls
+    assert not (tmp_path / "outputs").exists()

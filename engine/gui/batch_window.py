@@ -10,6 +10,7 @@ engine/gui/batch_window.py — окно «Пакетная обработка» 
 - CTkScrollableFrame вместо Canvas
 - статус трекер сохранен
 """
+
 from __future__ import annotations
 
 import os
@@ -27,6 +28,7 @@ except ImportError:
 
 from engine.gui.colors import Colors, scaled_font_size, scaled_size
 from engine.gui.license_consent import confirm_coqui_tos
+from engine.gui.rvc_validation import confirm_rvc_selection
 from engine.gui.tooltip import ToolTip
 from engine.gui.widgets import CompatCTkFrame, CompatCTkButton, CompatCTkLabel
 import customtkinter as ctk
@@ -356,13 +358,15 @@ def open_batch_window():
             return
         if not _files:
             return
-        # Предполётная проверка CPML (issue #4): не ставим пакет в очередь без согласия.
-        if not confirm_coqui_tos(parent=win, source="batch-dialog"):
-            return
         quality_name = _quality_var.get()
         if quality_name not in _quality_params:
             quality_name = "Высокое качество"
         params = _quality_params[quality_name]
+        if not confirm_rvc_selection({k: v.get() for k, v in params.items()}, parent=win):
+            return
+        # Предполётная проверка CPML (issue #4): не ставим пакет в очередь без согласия.
+        if not confirm_coqui_tos(parent=win, source="batch-dialog"):
+            return
         btn_run.configure(state="disabled")
         btn_folder.configure(state="disabled")
         btn_files.configure(state="disabled")

@@ -1,0 +1,31 @@
+name: Windows RVC selection regression
+on:
+  push:
+    paths:
+      - 'engine/rvc_pipeline.py'
+      - 'engine/tts/**'
+      - 'engine/gui/rvc_validation.py'
+      - 'engine/gui/generation.py'
+      - 'engine/gui/batch_window.py'
+      - 'i18n.py'
+      - 'test/test_rvc_preflight.py'
+      - 'test/test_rvc_pipeline.py'
+      - 'test/test_generation.py'
+      - '.github/workflows/windows-rvc-preflight.yml'
+  pull_request:
+  workflow_dispatch:
+jobs:
+  preflight:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pytest numpy soundfile pydub num2words langdetect pygame customtkinter tkinterdnd2
+      - name: Verify GUI imports and exercise RVC preflight
+        run: |
+          python -c "import engine.gui.generation"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q --tb=short test/test_rvc_preflight.py test/test_rvc_pipeline.py test/test_generation.py
+          exit $LASTEXITCODE
