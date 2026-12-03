@@ -4,6 +4,11 @@ on:
     branches: ['**']
     paths:
       - bootstrap_runtime.ps1
+      - launcher/launcher.c
+      - XTTS Studio.exe
+      - engine/startup_errors.py
+      - test/test_startup_errors.py
+      - test/test_windows_launcher.py
       - engine/resumable_download.py
       - test/test_windows_bootstrap_worker.py
       - test/test_resumable_download.py
@@ -22,7 +27,7 @@ jobs:
       - name: Run bootstrap tests
         shell: pwsh
         run: |
-          python -m pytest -q --tb=short --color=no test/test_windows_bootstrap_worker.py test/test_resumable_download.py *> pytest-output.txt
+          python -m pytest -q --tb=short --color=no test/test_windows_bootstrap_worker.py test/test_windows_launcher.py test/test_resumable_download.py test/test_startup_errors.py *> pytest-output.txt
           $code = $LASTEXITCODE
           $output = Get-Content pytest-output.txt -Raw
           Write-Host $output
