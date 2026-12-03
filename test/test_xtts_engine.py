@@ -26,9 +26,7 @@ def _fake_files():
         entry = {"name": name, "size": len(data)}
         if name in ("model.pth", "speakers_xtts.pth"):
             entry["sha256"] = hashlib.sha256(data).hexdigest()
-        if name == "model.pth":
-            entry["md5"] = hashlib.md5(data).hexdigest()  # фейк: не офиц. константа
-        elif name == "vocab.json":
+        if name == "vocab.json":
             entry["json"] = "vocab"
         elif name == "config.json":
             entry["json"] = "xtts_config"
@@ -420,3 +418,32 @@ def test_invalid_range_never_appends_to_partial(fake_engine, monkeypatch):
     with pytest.raises(RuntimeError, match="Content-Range"):
         xe._download_one(entry, 0, None, None, 1, 1)
     assert open(partial, "rb").read() == CONTENTS[entry["name"]][:4]
+
+
+def test_official_model_uses_lfs_sha256_not_coqui_version_marker(tmp_path):
+    model_entry = next(entry for entry in xe.ENGINE_FILES if entry["name"] == "model.pth")
+    marker_entry = next(entry for entry in xe.ENGINE_FILES if entry["name"] == "hash.md5")
+    assert model_entry["size"] == 1867929118
+    assert (
+        model_entry["sha256"] == "c7ea20001c6a0a841c77e252d8409f6a74fb423e79b3206a0771ba5989776187"
+    )
+    assert "md5" not in model_entry
+    assert marker_entry["md5_file"] == "10f92b55c512af7a8d39d650547a15a7"
+    data = b"trusted synthetic weights; not the marker"
+    assert hashlib.md5(data).hexdigest() != marker_entry["md5_file"]
+    model = tmp_path / "model.pth"
+    model.write_bytes(data)
+    entry = {**model_entry, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    assert xe.verify_engine_file(str(model), entry) == (True, "ok")
+    model.write_bytes(b"X" * len(data))
+    valid, detail = xe.verify_engine_file(str(model), entry)
+    assert not valid and "SHA-256" in detail
+
+
+def test_marker_file_is_still_checked_independently(tmp_path):
+    marker = tmp_path / "hash.md5"
+    entry = next(entry for entry in xe.ENGINE_FILES if entry["name"] == "hash.md5")
+    marker.write_text(xe.OFFICIAL_MODEL_MARKER, encoding="ascii")
+    assert xe.verify_engine_file(str(marker), entry) == (True, "ok")
+    marker.write_text("a" * 32, encoding="ascii")
+    assert not xe.verify_engine_file(str(marker), entry)[0]

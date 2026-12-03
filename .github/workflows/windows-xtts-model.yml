@@ -1,0 +1,31 @@
+name: Windows real XTTS model download
+on:
+  push:
+    branches: ['**']
+    paths:
+      - engine/xtts_engine.py
+      - tools/ci_xtts_model_windows.py
+      - .github/workflows/windows-xtts-model.yml
+  workflow_dispatch:
+jobs:
+  model-download:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download and verify official model, then reuse completed partial file
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Get-Location).Path
+          python tools/ci_xtts_model_windows.py *> xtts-model-output.txt
+          $code = $LASTEXITCODE
+          $output = Get-Content xtts-model-output.txt -Tail 100 | Out-String
+          Write-Host $output
+          if ($code -ne 0) {
+            $encoded = $output.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$encoded"
+            exit $code
+          }

@@ -1,0 +1,56 @@
+"""Fetch the real pinned XTTS weights on Windows and verify the download path.
+
+The job performs no synthesis and does not commit or publish the checkpoint.
+"""
+
+import hashlib
+import os
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+from engine import xtts_engine as xe
+
+if sys.platform != "win32":
+    raise RuntimeError("Requires Windows")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+entry = next(item for item in xe.ENGINE_FILES if item["name"] == "model.pth")
+raw_base = f"https://huggingface.co/coqui/XTTS-v2/raw/{xe.ENGINE_REVISION}/"
+with urllib.request.urlopen(raw_base + "model.pth", timeout=30) as response:
+    pointer = response.read(1000).decode("ascii")
+assert f"oid sha256:{entry['sha256']}" in pointer and f"size {entry['size']}" in pointer
+with urllib.request.urlopen(raw_base + "hash.md5", timeout=30) as response:
+    marker = response.read(100).decode("ascii").strip()
+assert marker == xe.OFFICIAL_MODEL_MARKER
+
+with tempfile.TemporaryDirectory(prefix="xtts-model-ci-", dir=Path.cwd()) as directory:
+    xe.ENGINE_DIR = directory
+    last = [0.0]
+
+    def report(event):
+        now = time.monotonic()
+        if now - last[0] >= 10 or event.get("stage") == "verify":
+            print(event, flush=True)
+            last[0] = now
+
+    xe._download_one(entry, 0, report, None, 1, 1)
+    model = Path(directory) / "model.pth"
+    assert xe.verify_engine_file(str(model), entry) == (True, "ok")
+    # Diagnostic cross-check only. SHA-256, not this MD5, protects the file.
+    md5 = hashlib.md5()
+    with model.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            md5.update(block)
+    print("MODEL_MD5", md5.hexdigest(), "VERSION_MARKER", marker, flush=True)
+    assert md5.hexdigest() != marker
+    model.replace(str(model) + ".part")
+    xe._open_url = lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("unexpected network")
+    )
+    xe._download_one(entry, 0, report, None, 1, 1)
+    assert model.exists() and not os.path.exists(str(model) + ".part")
+    print("REAL_XTTS_MODEL_WINDOWS_OK", flush=True)

@@ -48,7 +48,7 @@
 |--------|--------------------|-----|
 | MITM на update | Ed25519 manifest signature, проверяемая **до** разбора JSON; SHA-256 обязателен для каждого update-файла | `engine/update_signing.py`, `engine/updater.py`, `test/test_sha256_verification.py` |
 | Path traversal в updater | Операции updater ограничены корнем приложения | `engine/updater.py` |
-| Подмена XTTS-движка при скачивании | Закреплённая ревизия официального репозитория `coqui/XTTS-v2` (HF); SHA-256 `.pth` (официальные LFS-хешы) + md5 model.pth из официального `hash.md5`; точный размер всех файлов; JSON-валидация config/vocab; атомарная установка; докачка Range; `.part` не исполняется | `engine/xtts_engine.py`, `engine/gui/engine_download.py` |
+| Подмена XTTS-движка при скачивании | Закреплённая ревизия официального репозитория `coqui/XTTS-v2` (HF); SHA-256 `.pth` (официальные LFS-хешы); отдельная проверка `hash.md5` как маркера версии, не MD5 контрольной суммы model.pth; точный размер всех файлов; JSON-валидация config/vocab; атомарная установка; докачка Range; `.part` не исполняется | `engine/xtts_engine.py`, `engine/gui/engine_download.py` |
 | Malicious RVC `.pth` (pickle RCE) | Доверие чекпоинту — явное, привязано к SHA-256 байтов; HTML/пустой файл детектится | `engine/rvc_pipeline.py` (`mark_rvc_checkpoint_trusted`/`require_rvc_checkpoint_trusted`), `test_rvc_pipeline.py` |
 | Malicious GGUF filename / traversal | `safe_filename` + containment-check `commonpath` | `engine/local_llm_client.py` (TASK-004), `test_local_llm_security.py` |
 | Подмена GGUF из каталога | Обязательные `sha256`/`size_bytes`; проверка после скачивания + удаление при несовпадении | `engine/local_llm_client.py` (TASK-007) |

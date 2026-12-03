@@ -22,11 +22,11 @@ Coqui XTTS v2, MIT-подобный некоммерческий CPML):
 pickle, поэтому подмена файлов = RCE — проверка ОБЯЗАТЕЛЬНА):
   • model.pth / speakers_xtts.pth — SHA-256 с API HuggingFace
     (LFS oid, официальные значения);
-  • model.pth дополнительно — md5 из официального `hash.md5`
-    (он же `model_hash` из models.json пакета TTS 0.22.0);
+  • `hash.md5` — отдельный маркер версии из models.json TTS 0.22.0;
+    это НЕ контрольная сумма файла model.pth;
   • config.json / vocab.json — точный размер + разбор JSON
     (+ обязательные поля XTTS-конфига);
-  • hash.md5 — точное содержимое.
+  • hash.md5 — точное значение маркера версии.
 
 Скачанные файлы ставятся АТОМАРНО (`.part` → os.replace); проверенные
 файлы не перекачиваются; частичная закачка (`*.part`) сохраняется между
@@ -59,9 +59,11 @@ ENGINE_BASE_URLS = (
     "https://coqui.gateway.scarf.sh/hf-coqui/XTTS-v2/main/",
 )
 
-# Официальный md5 model.pth: файл hash.md5 в репозитории модели, совпадает с
-# model_hash из models.json openai/coqui TTS 0.22.0 (пин TTS==0.22.0).
-OFFICIAL_MODEL_MD5 = "10f92b55c512af7a8d39d650547a15a7"
+# Upstream TTS compares hash.md5 with model_hash as a model-version marker.
+# It is NOT the MD5 of model.pth; never use it as a checksum for the weights.
+OFFICIAL_MODEL_MARKER = "10f92b55c512af7a8d39d650547a15a7"
+# Compatibility for consumers of the old constant name.
+OFFICIAL_MODEL_MD5 = OFFICIAL_MODEL_MARKER
 
 # Каталог движка. size — ТОЧНЫЙ размер в байтах (файлы неизменяемы, ревизия
 # закреплена). Только перечисленные файлы нужны TTS для загрузки XTTS v2.
@@ -70,7 +72,6 @@ ENGINE_FILES = (
         "name": "model.pth",
         "size": 1867929118,
         "sha256": "c7ea20001c6a0a841c77e252d8409f6a74fb423e79b3206a0771ba5989776187",
-        "md5": OFFICIAL_MODEL_MD5,
     },
     {
         "name": "speakers_xtts.pth",
@@ -90,7 +91,7 @@ ENGINE_FILES = (
     {
         "name": "hash.md5",
         "size": 32,
-        "md5_file": OFFICIAL_MODEL_MD5,
+        "md5_file": OFFICIAL_MODEL_MARKER,
     },
 )
 
@@ -139,14 +140,6 @@ def _part_path(entry: dict) -> str:
 
 def _sha256_of_file(path: str) -> str:
     digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(_CHUNK_SIZE), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _md5_of_file(path: str) -> str:
-    digest = hashlib.md5()  # noqa: S324 — официальный якорь Coqui (не парольный хеш)
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(_CHUNK_SIZE), b""):
             digest.update(chunk)
@@ -203,10 +196,6 @@ def verify_engine_file(path: str, entry: dict) -> tuple[bool, str]:
             actual = _sha256_of_file(path)
             if actual.lower() != entry["sha256"].lower():
                 return False, f"{name}: SHA-256 не совпал ({actual[:16]}…)"
-        if "md5" in entry:
-            actual = _md5_of_file(path)
-            if actual.lower() != entry["md5"].lower():
-                return False, f"{name}: md5 не совпал ({actual[:16]}…)"
         if entry.get("json") == "xtts_config":
             _check_xtts_config(path)
         elif entry.get("json") == "vocab":
@@ -226,7 +215,7 @@ def engine_status(deep: bool = False) -> dict:
       "partial" — есть хотя бы один файл, но не все;
       "missing" — ничего нет (или каталог отсутствует).
     deep=False — быстрая проверка (только существование+точный размер).
-    deep=True  — + SHA-256/md5/JSON-проверка каждого файла (медленно для model.pth).
+    deep=True  — + SHA-256/маркер версии/JSON-проверка (медленно для model.pth).
     """
     missing = []
     for entry in ENGINE_FILES:

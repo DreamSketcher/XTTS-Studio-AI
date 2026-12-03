@@ -14,6 +14,8 @@ on:
       - engine/windows_vc_runtime.py
       - test/test_windows_vc_runtime.py
       - engine/tts_windows_wheel.py
+      - engine/xtts_engine.py
+      - test/test_xtts_engine.py
       - gui.py
       - test/test_tts_windows_wheel.py
       - test/test_first_run_setup.py
@@ -41,7 +43,7 @@ jobs:
       - name: Run bootstrap tests
         shell: pwsh
         run: |
-          python -m pytest -q --tb=short --color=no test/test_windows_bootstrap_worker.py test/test_windows_launcher.py test/test_resumable_download.py test/test_startup_errors.py test/test_tts_windows_wheel.py test/test_first_run_setup.py test/test_progress_cleanup.py test/test_windows_vc_runtime.py test/test_windows_startup_gui.py test/test_ui_thread_bridge.py test/test_ffmpeg_setup.py *> pytest-output.txt
+          python -m pytest -q --tb=short --color=no test/test_windows_bootstrap_worker.py test/test_windows_launcher.py test/test_resumable_download.py test/test_startup_errors.py test/test_tts_windows_wheel.py test/test_first_run_setup.py test/test_progress_cleanup.py test/test_windows_vc_runtime.py test/test_windows_startup_gui.py test/test_ui_thread_bridge.py test/test_ffmpeg_setup.py test/test_xtts_engine.py *> pytest-output.txt
           $code = $LASTEXITCODE
           $output = Get-Content pytest-output.txt -Raw
           Write-Host $output
