@@ -36,7 +36,7 @@ def _windows_child(temp_dir):
     import traceback
     import types
     import tkinter as tk
-    from tkinter import messagebox
+    from tkinter import messagebox, ttk
 
     import engine
     import engine.first_run as first_run
@@ -47,6 +47,15 @@ def _windows_child(temp_dir):
     main_thread = threading.get_ident()
     violations = []
     callbacks = []
+    determinate = []
+    original_configure = ttk.Progressbar.configure
+
+    def checked_progress(self, *args, **kwargs):
+        if kwargs.get("mode") == "determinate":
+            determinate.append((kwargs.get("maximum"), kwargs.get("value")))
+        return original_configure(self, *args, **kwargs)
+
+    ttk.Progressbar.configure = checked_progress
     original_after = tk.Misc.after
     original_cancel = tk.Misc.after_cancel
     original_root = tk.Tk
@@ -181,7 +190,7 @@ def _windows_child(temp_dir):
         attempts.append(1)
         if len(attempts) == 1:
             raise OSError("synthetic network interruption")
-        progress_cb("FFmpeg: 5 / 10 байт")
+        progress_cb("FFmpeg: 5 / 10 байт (0.0 / 0.0 МиБ; 1.25 МиБ/с; осталось примерно 2 с)")
         return True
 
     ffmpeg_setup.install_ffmpeg = ffmpeg
@@ -193,6 +202,7 @@ def _windows_child(temp_dir):
     last.mainloop()
     last.destroy()
     assert callbacks
+    assert (10, 5) in determinate, determinate
     assert not violations, violations
     print("STARTUP_TK_OK")
 
