@@ -87,7 +87,7 @@ def test_bootstrap_worker_ignored_range_and_hash_rejection(server, tmp_path):
     part.write_bytes(b"invalid")
     events = run_worker(tmp_path, url, data, digest="0" * 64)
     assert events[-1]["Phase"] == "error"
-    assert not part.exists()
+    assert not part.exists(), events
     assert not (tmp_path / "runtime").exists()
 
 
