@@ -1,11 +1,15 @@
 """Networked Windows regression: build the real pinned environment, no model download."""
 
 import tempfile
+import sys
 from pathlib import Path
 
 from engine import first_run
 from engine.install_lock import InstallLock
 import engine.install_lock as install_lock
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 with tempfile.TemporaryDirectory(prefix="xtts first run ", dir=Path.cwd()) as directory:
     directory = Path(directory)

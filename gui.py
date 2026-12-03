@@ -12,6 +12,19 @@ import sys
 import threading
 import traceback
 
+
+def _configure_stdio():
+    # A redirected Windows console can use a legacy code page. Progress and
+    # tracebacks must never crash just because they contain Cyrillic/emoji.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="backslashreplace")
+        except (OSError, ValueError):
+            pass
+
+
+_configure_stdio()
 BASE_DIR = os.path.dirname(__file__)
 SITE_PACKAGES = os.path.join(BASE_DIR, "python", "xtts_env", "Lib", "site-packages")
 if os.path.exists(SITE_PACKAGES):
