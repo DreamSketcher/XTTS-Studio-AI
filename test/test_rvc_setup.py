@@ -181,3 +181,36 @@ class TestRvcStatus:
 
         status = rvc.rvc_status()
         assert status["installed"] is False
+
+
+def test_windows_fairseq_wheel_is_verified_and_reused(tmp_path, monkeypatch):
+    import hashlib
+    import io
+
+    content = b"verified wheel bytes"
+    name = "fairseq-0.12.3.1-cp311-cp311-win_amd64.whl"
+    monkeypatch.setitem(rvc._FAIRSEQ_WHEELS, "3.11", (name, hashlib.sha256(content).hexdigest()))
+    calls = []
+
+    def download(request, timeout):
+        calls.append(request.full_url)
+        return io.BytesIO(content)
+
+    monkeypatch.setattr(rvc.urllib.request, "urlopen", download)
+    path = Path(rvc._download_fairseq_wheel("3.11", str(tmp_path)))
+    assert path.read_bytes() == content
+    assert calls == [rvc._FAIRSEQ_RELEASE + name]
+    assert rvc._download_fairseq_wheel("3.11", str(tmp_path)) == str(path)
+    assert len(calls) == 1
+
+
+def test_bad_or_unsupported_fairseq_wheel_never_reaches_install(tmp_path, monkeypatch):
+    import io
+
+    monkeypatch.setitem(rvc._FAIRSEQ_WHEELS, "3.11", ("fairseq.whl", "0" * 64))
+    monkeypatch.setattr(rvc.urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(b"wrong"))
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        rvc._download_fairseq_wheel("3.11", str(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+    with pytest.raises(RuntimeError, match="нет проверенной|Нет проверенной"):
+        rvc._download_fairseq_wheel("3.13", str(tmp_path))

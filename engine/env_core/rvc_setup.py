@@ -8,12 +8,75 @@ import re
 import sys
 import subprocess
 import shutil
+import hashlib
+import tempfile
+import urllib.request
 from engine.paths import BASE_DIR
 
 PYTHON_EXE = sys.executable
 SITE_PACKAGES = os.path.join(BASE_DIR, "python", "xtts_env", "Lib", "site-packages")
 PORTABLE_TEMP_DIR = os.path.join(BASE_DIR, "python", "temp")
 PORTABLE_CACHE_DIR = os.path.join(BASE_DIR, "python", "pip_cache")
+
+
+# Third-party wheel builds for Windows, fixed to one published release and bytes.
+_FAIRSEQ_RELEASE = "https://github.com/gdiaz384/fairseq/releases/download/v0.12.2.2024Feb07/"
+_FAIRSEQ_WHEELS = {
+    "3.10": (
+        "fairseq-0.12.2-cp310-cp310-win_amd64.whl",
+        "482101a505803d3aa1dca3004281c297883ef4c82387251035d1f96814ee7be5",
+    ),
+    "3.11": (
+        "fairseq-0.12.3.1-cp311-cp311-win_amd64.whl",
+        "515f6b9e9cfd2d14c16eb6c25f60df2c48335a01b6a51da78f1776b6317a528f",
+    ),
+    "3.12": (
+        "fairseq-0.12.3.1-cp312-cp312-win_amd64.whl",
+        "ce2c95ed7684510eba649c75256a64bea86f6299e2ddefd99cf12820f6d475e7",
+    ),
+}
+
+
+def _download_fairseq_wheel(py_ver, cache_dir, progress_cb=None):
+    """Download and verify the pinned wheel before pip is allowed to read it."""
+    if py_ver not in _FAIRSEQ_WHEELS:
+        raise RuntimeError(f"Нет проверенной Windows-сборки fairseq для Python {py_ver}")
+    name, expected = _FAIRSEQ_WHEELS[py_ver]
+    os.makedirs(cache_dir, exist_ok=True)
+    destination = os.path.join(cache_dir, name)
+
+    def valid(path):
+        try:
+            digest = hashlib.sha256()
+            with open(path, "rb") as source:
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(block)
+            return digest.hexdigest() == expected
+        except OSError:
+            return False
+
+    if valid(destination):
+        return destination
+    fd, temp = tempfile.mkstemp(prefix="fairseq-", suffix=".part", dir=cache_dir)
+    try:
+        if progress_cb:
+            progress_cb("Скачиваю закреплённый fairseq wheel и проверяю SHA-256...")
+        request = urllib.request.Request(
+            _FAIRSEQ_RELEASE + name, headers={"User-Agent": "XTTS-Studio-AI"}
+        )
+        with os.fdopen(fd, "wb") as output:
+            fd = None
+            with urllib.request.urlopen(request, timeout=60) as response:
+                shutil.copyfileobj(response, output, length=1024 * 1024)
+        if not valid(temp):
+            raise RuntimeError("SHA-256 Windows wheel fairseq не совпадает")
+        os.replace(temp, destination)
+        return destination
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if os.path.exists(temp):
+            os.remove(temp)
 
 
 def _build_rvc_constraints(frozen_reqs: dict, site_packages: str) -> list:
@@ -394,55 +457,24 @@ def _install_rvc(progress_cb=None, site_packages=None) -> dict:
     fairseq_wheel_installed = False
     if sys.platform == "win32":
         py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
-        # Прекомпилированные стабильные колеса от gdiaz384 для беспроблемной установки без MSVC Build Tools!
-        fairseq_wheels = {
-            "3.10": "https://github.com/gdiaz384/fairseq/releases/download/v0.12.11.0024Feb07/fairseq-0.12.2-cp310-cp310-win_amd64.whl",
-            "3.11": "https://github.com/gdiaz384/fairseq/releases/download/v0.12.11.0024Feb07/fairseq-0.12.3.1-cp311-cp311-win_amd64.whl",
-            "3.12": "https://github.com/gdiaz384/fairseq/releases/download/v0.12.11.0024Feb07/fairseq-0.12.3.1-cp312-cp312-win_amd64.whl",
-        }
-
-        if py_ver in fairseq_wheels:
-            wheel_url = fairseq_wheels[py_ver]
-            emit(
-                f"Windows & Python {py_ver} обнаружены. Для обхода компиляции fairseq сначала устанавливаю prebuilt wheel..."
-            )
-
-            cmd_wheel = [
-                PYTHON_EXE,
-                "-m",
-                "pip",
-                "install",
-                wheel_url,
-                "--target",
-                site_packages,
-                "--upgrade",
-                "--no-deps",
-                # Без --no-cache-dir: повторная установка того же wheel
-                # (например после переустановки rvc-python) возьмётся
-                # из PIP_CACHE_DIR, а не будет качаться с GitHub заново.
-            ]
-            emit(f"Команда установки wheel: {' '.join(cmd_wheel)}")
-            try:
-                proc = subprocess.Popen(
-                    cmd_wheel,
-                    cwd=BASE_DIR,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    stdin=subprocess.PIPE,
-                    bufsize=0,
-                )
-                _read_pip_output(proc, progress_cb)
-                proc.wait()
-                if proc.returncode == 0:
-                    emit("✅ Prebuilt wheel для fairseq успешно установлен!")
-                    fairseq_wheel_installed = True
-                else:
-                    emit(
-                        "⚠️ Не удалось установить prebuilt wheel для fairseq. Попробую установить rvc-python стандартным методом..."
-                    )
-            except Exception as wheel_err:
-                emit(f"⚠️ Ошибка при установке wheel: {wheel_err}. Попробую стандартный метод...")
+        wheel_path = _download_fairseq_wheel(py_ver, PORTABLE_CACHE_DIR, progress_cb=progress_cb)
+        emit(f"Устанавливаю проверенный Windows fairseq wheel: {os.path.basename(wheel_path)}")
+        cmd_wheel = [
+            PYTHON_EXE,
+            "-m",
+            "pip",
+            "install",
+            wheel_path,
+            "--target",
+            site_packages,
+            "--upgrade",
+            "--no-deps",
+        ]
+        rc, _ = _run_pip_capture(cmd_wheel, env, progress_cb)
+        if rc != 0:
+            raise RuntimeError(f"Не удалось установить Windows fairseq wheel (код {rc})")
+        fairseq_wheel_installed = True
+        emit("✅ Проверенный Windows wheel fairseq установлен.")
 
     # ── Установка rvc-python: --no-deps + отдельная установка его реальных зависимостей ──
     # Раньше зависимости (av, faiss-cpu, ...) ставились по одной вручную —
@@ -475,7 +507,7 @@ def _install_rvc(progress_cb=None, site_packages=None) -> dict:
         "-m",
         "pip",
         "install",
-        "rvc-python",
+        "rvc-python==0.1.5",
         "--target",
         site_packages,
         "--upgrade",
