@@ -10,13 +10,14 @@ from engine.resumable_download import DownloadControl, download_verified
 @pytest.fixture
 def server():
     data = bytes(range(256)) * 5000
-    state = {"mode": "range", "requests": [], "cut": False}
+    state = {"mode": "range", "requests": [], "cut": False, "data": data}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
+            data = state["data"]
             header = self.headers.get("Range")
             state["requests"].append(header)
             offset = int(header[6:-1]) if header and state["mode"] != "ignore" else 0

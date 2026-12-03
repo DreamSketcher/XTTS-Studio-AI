@@ -102,3 +102,67 @@ def test_bootstrap_worker_pause_keeps_existing_data(server, tmp_path):
     assert events[-1]["Phase"] == "paused"
     assert part.read_bytes() == data[:100]
     assert state["requests"] == ["bytes=100-"]
+
+
+def test_bootstrap_worker_installs_and_checks_candidate(server, tmp_path):
+    import io
+    import tarfile
+
+    csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    assert csc.is_file()
+    stub_source = tmp_path / "stub.cs"
+    stub_source.write_text("class Stub { static int Main() { return 0; } }")
+    stub_exe = tmp_path / "stub.exe"
+    compiled = subprocess.run(
+        [str(csc), "/nologo", f"/out:{stub_exe}", str(stub_source)], capture_output=True, text=True
+    )
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    content = stub_exe.read_bytes()
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as tf:
+        info = tarfile.TarInfo("python/python.exe")
+        info.size = len(content)
+        tf.addfile(info, io.BytesIO(content))
+    data = archive.getvalue()
+    url, _, state = server
+    state["data"] = data
+    events = run_worker(tmp_path, url, data)
+    assert events[-1]["Phase"] == "done", events[-1]["Message"]
+    assert (tmp_path / "runtime/python.exe").read_bytes() == content
+    assert not (tmp_path / ".runtime-python-3.11.18.tar.gz.part").exists()
+    assert not list(tmp_path.glob(".runtime-stage-*"))
+
+
+def test_windows_sharing_violation_is_distinguished_from_other_io_errors(tmp_path):
+    import time
+
+    lock = tmp_path / "lock"
+    ready = tmp_path / "ready"
+    quote = lambda x: "'" + str(x).replace("'", "''") + "'"  # noqa: E731
+    script = tmp_path / "holder.ps1"
+    script.write_text(
+        f"$f=[IO.File]::Open({quote(lock)},[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None);"
+        f"[IO.File]::WriteAllText({quote(ready)},'ready'); Start-Sleep -Seconds 60; $f.Dispose()",
+        encoding="utf-8-sig",
+    )
+    holder = subprocess.Popen(["powershell.exe", "-NoProfile", "-File", str(script)])
+    try:
+        deadline = time.monotonic() + 15
+        while not ready.exists() and time.monotonic() < deadline and holder.poll() is None:
+            time.sleep(0.05)
+        assert ready.exists()
+        code = (
+            f"try {{ [IO.File]::Open({quote(lock)},[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None) | Out-Null; exit 2 }} "
+            "catch { $cause=$_.Exception; while ($cause.InnerException) { $cause=$cause.InnerException }; "
+            "if ($cause -is [IO.IOException] -and (($cause.HResult -band 0xFFFF) -in @(32,33))) { exit 0 }; exit 3 }"
+        )
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", code],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+    finally:
+        holder.terminate()
+        holder.wait(timeout=10)
