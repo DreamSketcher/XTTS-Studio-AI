@@ -255,14 +255,26 @@ def _run_download(root, on_installed=None, on_closed=None):
         cancel_btn.config(state="disabled", text=t("engine_dl_cancel_requested"))
 
     cancel_btn.config(command=_request_cancel)
+    # Closing the progress window must cancel the worker, not orphan it.
+    win.protocol("WM_DELETE_WINDOW", _request_cancel)
 
     # Скользящая оценка скорости: (timestamp, overall_done)
-    samples = [(time.monotonic(), 0)]
+    samples = []
+
+    from engine.gui.ui_thread_bridge import UIThreadBridge
+
+    bridge = UIThreadBridge(win)
+    bridge.begin()
 
     def _progress(evt: dict):
         overall_done = evt.get("overall_done", 0)
         overall_total = evt.get("overall_total") or xtts_engine.ENGINE_TOTAL_BYTES
         now = time.monotonic()
+        stage = evt.get("stage")
+        if stage in ("saved", "resume", "replay", "verify") or (
+            samples and overall_done < samples[-1][1]
+        ):
+            samples.clear()
         samples.append((now, overall_done))
         while len(samples) > 1 and now - samples[0][0] > 2.0:
             samples.pop(0)
@@ -272,9 +284,14 @@ def _run_download(root, on_installed=None, on_closed=None):
         else:
             speed = 0.0
         pct = (overall_done / overall_total * 100.0) if overall_total else 0.0
-        stage = evt.get("stage")
         if stage == "verify":
             file_text = t("engine_dl_verify", evt.get("file", ""))
+        elif stage == "saved":
+            file_text = t("engine_dl_saved")
+        elif stage == "resume":
+            file_text = t("engine_dl_resume", evt.get("file", ""), _fmt_mb(evt.get("file_done", 0)))
+        elif stage == "replay":
+            file_text = t("engine_dl_replay", evt.get("file", ""))
         else:
             file_text = t(
                 "engine_dl_file",
@@ -305,8 +322,7 @@ def _run_download(root, on_installed=None, on_closed=None):
                 overall_var.set(overall_text)
                 bar["value"] = pct
 
-        with contextlib.suppress(Exception):
-            win.after(0, _apply)
+        bridge.post(_apply)
 
     def _close_quietly():
         with contextlib.suppress(Exception):
@@ -315,6 +331,8 @@ def _run_download(root, on_installed=None, on_closed=None):
             win.destroy()
 
     def _finish(result: dict):
+        worker.join()
+        bridge.destroy()
         _close_quietly()
         if result.get("ok"):
             messagebox.showinfo(t("engine_dl_done_title"), t("engine_dl_done_msg"), parent=root)
@@ -346,6 +364,8 @@ def _run_download(root, on_installed=None, on_closed=None):
             result = xtts_engine.download_engine(progress_cb=_progress, cancelled_cb=cancelled)
         except Exception as e:  # страховка: download_engine не должен кидать наружу
             result = {"ok": False, "error": str(e), "cancelled": False}
-        win.after(0, lambda: _finish(result))
+        bridge.post(_finish, result)
+        bridge.producer_done()
 
-    threading.Thread(target=_work, daemon=True).start()
+    worker = threading.Thread(target=_work, daemon=True)
+    worker.start()
