@@ -301,6 +301,13 @@ def _show_startup_install_window(variant):
     )
     progress.pack(padx=20, pady=(0, 20))
 
+    # All Tcl/Tk operations, including scheduling, run on the GUI thread.
+    from engine.gui.ui_thread_bridge import UIThreadBridge
+
+    bridge = UIThreadBridge(win)
+    bridge.begin()
+    win.protocol("WM_DELETE_WINDOW", lambda: None)
+
     # Регэкспы для парсинга вывода pip в реальном времени
     _torch_percent_re = re.compile(r"(\d{1,3})%")
     _torch_ratio_re = re.compile(r"([\d.]+)\s*/\s*([\d.]+)\s*MB")
@@ -310,25 +317,24 @@ def _show_startup_install_window(variant):
         if not line_str:
             return
         print(f"[Torch Setup Startup] {line_str}")
-        win.after(0, lambda: lbl_status.config(text=line_str[:80]))
+        bridge.post(lambda: lbl_status.config(text=line_str[:80]))
         m_pct = _torch_percent_re.search(line_str)
         m_ratio = _torch_ratio_re.search(line_str)
         if m_pct:
             pct = int(m_pct.group(1))
-            win.after(0, lambda: progress.config(value=pct))
+            bridge.post(lambda: progress.config(value=pct))
         elif m_ratio:
             cur, total = float(m_ratio.group(1)), float(m_ratio.group(2))
             if total > 0:
                 pct = int((cur / total) * 100)
-                win.after(0, lambda: progress.config(value=pct))
+                bridge.post(lambda: progress.config(value=pct))
 
     def _install_thread():
         try:
             status = env_setup.install_torch(
                 progress_cb=progress_cb, resume=True, variant=variant, _lock_held=True
             )
-            win.after(
-                0,
+            bridge.post(
                 lambda: messagebox.showinfo(
                     i18n.t("update_done_title"),
                     i18n.t("torch_install_success", variant),
@@ -336,18 +342,26 @@ def _show_startup_install_window(variant):
             )
         except Exception as e:
             err = str(e)
-            win.after(
-                0,
+            bridge.post(
                 lambda: messagebox.showerror(
                     i18n.t("update_error_title"),
                     i18n.t("torch_install_failed", err),
                 ),
             )
         finally:
-            _release_install_lock()
-            win.after(0, win.destroy)
+            try:
+                _release_install_lock()
+            finally:
+                bridge.post(finish)
+                bridge.producer_done()
 
-    threading.Thread(target=_install_thread, daemon=True).start()
+    def finish():
+        worker.join()
+        bridge.destroy()
+        win.destroy()
+
+    worker = threading.Thread(target=_install_thread, daemon=True)
+    worker.start()
     win.mainloop()
 
 
@@ -469,6 +483,11 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
             fg="#aaaaaa",
         ).pack()
 
+    from engine.gui.ui_thread_bridge import UIThreadBridge
+
+    bridge = UIThreadBridge(win)
+    bridge.begin()
+
     def progress_cb(line):
         line_str = line.replace("\r", "").strip()
         if not line_str:
@@ -512,7 +531,7 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
                     pause_button.configure(state="normal" if enabled else "disabled")
                     cancel_button.configure(state="normal" if enabled else "disabled")
 
-            win.after(0, update_progress)
+            bridge.post(update_progress)
         except RuntimeError:
             # Окно уже не в mainloop (например, было закрыто раньше времени
             # или сработала гонка потоков) — обновление интерфейса просто
@@ -564,7 +583,7 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
                     )
                     outcome["reported"] = True
 
-                win.after(0, report_lock)
+                bridge.post(report_lock)
                 return
 
             lock_acquired = True
@@ -594,13 +613,12 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
                             finally:
                                 ready.set()
 
-                        win.after(0, ask_retry)
+                        bridge.post(ask_retry)
                         ready.wait()
                         if not answer["retry"]:
                             return
                 outcome["ok"] = True
-                win.after(
-                    0,
+                bridge.post(
                     lambda: messagebox.showinfo(
                         i18n.t("update_done_title"), "FFmpeg и ffprobe установлены и проверены."
                     ),
@@ -612,8 +630,7 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
 
                 install_first_environment(progress_cb=progress_cb, _lock_held=True)
                 outcome["ok"] = True
-                win.after(
-                    0,
+                bridge.post(
                     lambda: messagebox.showinfo(
                         i18n.t("update_done_title"), "Базовые зависимости установлены и проверены."
                     ),
@@ -643,16 +660,14 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
             restored = env_setup.run_error_recovery(progress_cb=progress_cb, _lock_held=True)
             if restored:
                 outcome["ok"] = True
-                win.after(
-                    0,
+                bridge.post(
                     lambda: messagebox.showinfo(
                         i18n.t("update_done_title"),
                         "Библиотеки успешно восстановлены:\n" + ", ".join(restored),
                     ),
                 )
             else:
-                win.after(
-                    0,
+                bridge.post(
                     lambda: messagebox.showwarning(
                         i18n.t("update_error_title"),
                         "Не удалось переустановить библиотеки. Проверьте интернет-соединение.",
@@ -672,15 +687,25 @@ def _show_startup_recovery_window(broken_packages, initial_install=False, ffmpeg
                 outcome["reported"] = show_startup_error(message, "XTTS Studio — ошибка установки")
 
             try:
-                win.after(0, report_failure)
+                bridge.post(report_failure)
             except Exception:
                 pass
         finally:
-            if lock_acquired:
-                _release_install_lock()
-            win.after(0, lambda: _destroy_progress_window(win, progress))
+            try:
+                if lock_acquired:
+                    _release_install_lock()
+            finally:
+                bridge.post(finish)
+                bridge.producer_done()
 
-    threading.Thread(target=_recovery_thread, daemon=True).start()
+    def finish():
+        # The worker and its closures must be gone before destroying Tcl.
+        worker.join()
+        bridge.destroy()
+        _destroy_progress_window(win, progress)
+
+    worker = threading.Thread(target=_recovery_thread, daemon=True)
+    worker.start()
     win.mainloop()
     return outcome
 
@@ -703,6 +728,29 @@ def _run_scan_with_splash(diagnostics_fn):
 
     GITHUB_URL = "https://github.com/DreamSketcher/XTTS-Studio-AI"
     result = {}
+    worker = None
+    worker_started = False
+    splash = None
+    closed = False
+    timers = {"pulse": None, "poll": None}
+    done = threading.Event()
+
+    def _close_splash():
+        nonlocal closed
+        if closed or splash is None:
+            return
+        closed = True
+        for timer in timers.values():
+            if timer is not None:
+                try:
+                    splash.after_cancel(timer)
+                except tk.TclError:
+                    pass
+        timers.update(pulse=None, poll=None)
+        try:
+            splash.destroy()
+        except tk.TclError:
+            pass
 
     try:
         splash = tk.Tk()
@@ -761,8 +809,7 @@ def _run_scan_with_splash(diagnostics_fn):
         AUTHOR_SAT, AUTHOR_VAL = 0.55, 0.85
 
         def _pulse():
-            if not splash.winfo_exists():
-                return
+            timers["pulse"] = None
             hue_state["h"] = (hue_state["h"] + 0.012) % 1.0
             r, g, b = colorsys.hsv_to_rgb(hue_state["h"], 0.65, 1.0)
             title_color = f"#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
@@ -773,7 +820,7 @@ def _run_scan_with_splash(diagnostics_fn):
                 title_lbl.configure(fg=title_color)
                 author_lbl.configure(fg=author_color)
                 author_underline.configure(bg=author_color)
-                splash.after(40, _pulse)
+                timers["pulse"] = splash.after(40, _pulse)
             except Exception:
                 pass
 
@@ -785,17 +832,34 @@ def _run_scan_with_splash(diagnostics_fn):
             except Exception as e:
                 result["error"] = e
             finally:
-                try:
-                    splash.after(0, splash.destroy)
-                except Exception:
-                    pass
+                done.set()
 
-        threading.Thread(target=_worker, daemon=True).start()
+        def _poll_worker():
+            timers["poll"] = None
+            if not done.is_set():
+                timers["poll"] = splash.after(20, _poll_worker)
+                return
+            worker.join()
+            _close_splash()
+
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
+        worker_started = True
+        timers["poll"] = splash.after(20, _poll_worker)
         splash.mainloop()
     except Exception as e:
-        # Сплэш — чисто косметическая надстройка: если сам tkinter/дисплей
-        # недоступны, диагностика ВСЁ РАВНО должна отработать честно.
         print(f"[Core Setup] Сплэш недоступен ({e}), скан без анимации.")
+    finally:
+        # Worker completion and all timer cancellation happen before Tcl dies.
+        if worker_started:
+            worker.join()
+        _close_splash()
+        # Break the recursively scheduled callbacks' closure cycles here, on
+        # the Tk thread, not later in a worker's garbage collection.
+        _pulse = None
+        _poll_worker = None
+
+    if not worker_started:
         return diagnostics_fn()
 
     if "error" in result:
