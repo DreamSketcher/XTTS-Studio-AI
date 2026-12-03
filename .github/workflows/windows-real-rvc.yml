@@ -21,7 +21,7 @@ jobs:
           $env:PYTHONPATH = (Get-Location).Path
           python tools/ci_rvc_windows.py *> rvc-output.txt
           $code = $LASTEXITCODE
-          $output = Get-Content rvc-output.txt -Tail 100 | Out-String
+          $output = Get-Content rvc-output.txt -Tail 18 | Out-String
           Write-Host $output
           if ($code -ne 0) {
             $encoded = $output.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
