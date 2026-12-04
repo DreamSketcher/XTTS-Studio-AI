@@ -29,7 +29,6 @@ _SEED_PACKAGES = (
     "ffmpeg-python",
     "praat-parselmouth",
     "pyworld",
-    "torchcrepe",
     "numba",
     "llvmlite",
 )
@@ -102,6 +101,10 @@ def _seed(stage, variant):
             str(constraints),
         ]
     )
+    # torchcrepe only needs the already installed torch/torchaudio, librosa,
+    # numpy and soundfile. Avoid resolving PyTorch a second time: CPU/CUDA
+    # local versions are not available from the default PyPI index.
+    pip(["torchcrepe==0.0.24", "--no-deps"])
     rvc_setup._install_rvc(emit, str(stage))
 
 
