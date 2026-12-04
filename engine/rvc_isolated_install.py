@@ -95,6 +95,9 @@ def _seed(stage, variant):
             # shared safe installer; supply its runtime dependencies here.
             "bitarray",
             "resampy",
+            "loguru",
+            "python-multipart",
+            "uvicorn",
             "regex",
             "sacrebleu",
             "tqdm",
