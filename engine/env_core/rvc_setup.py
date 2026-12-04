@@ -328,7 +328,9 @@ def _baseline_versions(site_packages, requirements):
     return {name: tuple(sorted(versions)) for name, versions in result.items()}
 
 
-def install_rvc(progress_cb=None, *, _lock_held=False, cancel_event=None) -> dict:
+def install_rvc(
+    progress_cb=None, *, _lock_held=False, cancel_event=None, force_repair=False
+) -> dict:
     from engine.install_lock import installation
     from engine.staged_install import staged_install
     from engine.env_core.torch_setup import torch_status
@@ -373,7 +375,7 @@ def install_rvc(progress_cb=None, *, _lock_held=False, cancel_event=None) -> dic
                 raise RuntimeError("Не удалось получить результат проверки окружения RVC")
             return results[0]
 
-        if os.path.isdir(os.path.join(SITE_PACKAGES, "rvc_python")):
+        if not force_repair and os.path.isdir(os.path.join(SITE_PACKAGES, "rvc_python")):
             existing = probe("rvc", SITE_PACKAGES)
             if cancel_event and cancel_event.is_set():
                 raise InterruptedError("Установка RVC отменена")

@@ -241,7 +241,11 @@ def _show_startup_install_window(variant):
 
 
 def _show_startup_recovery_window(
-    broken_packages, initial_install=False, ffmpeg_install=False, rvc_install=False
+    broken_packages,
+    initial_install=False,
+    ffmpeg_install=False,
+    rvc_install=False,
+    rvc_repair=False,
 ):
     return _with_tk_cleanup(
         _show_startup_recovery_window_impl,
@@ -249,6 +253,7 @@ def _show_startup_recovery_window(
         initial_install,
         ffmpeg_install,
         rvc_install,
+        rvc_repair,
     )
 
 
@@ -409,7 +414,11 @@ def _destroy_progress_window(win, progress):
 
 
 def _show_startup_recovery_window_impl(
-    broken_packages, initial_install=False, ffmpeg_install=False, rvc_install=False
+    broken_packages,
+    initial_install=False,
+    ffmpeg_install=False,
+    rvc_install=False,
+    rvc_repair=False,
 ):
     """
     Отображает легковесное Tkinter окно автоматического восстановления
@@ -680,7 +689,12 @@ def _show_startup_recovery_window_impl(
                 from engine.env_core.rvc_setup import install_rvc
 
                 try:
-                    install_rvc(progress_cb=progress_cb, _lock_held=True, cancel_event=rvc_cancel)
+                    install_rvc(
+                        progress_cb=progress_cb,
+                        _lock_held=True,
+                        cancel_event=rvc_cancel,
+                        force_repair=rvc_repair,
+                    )
                 except InterruptedError:
                     outcome["cancelled"] = True
                     return
@@ -971,9 +985,15 @@ def _ensure_dependencies_before_startup():
         # imports torch/pygame DLLs, so the staged environment can be promoted.
         if st.get("install_rvc_on_startup") is True:
             st["install_rvc_on_startup"] = False
+            rvc_repair = st.pop("repair_rvc_on_startup", False) is True
             if not save_settings(st):
                 _startup_dependency_failure("Не удалось сохранить состояние установки RVC.")
-            rvc_result = _show_startup_recovery_window(["rvc-python"], rvc_install=True)
+            if rvc_repair:
+                rvc_result = _show_startup_recovery_window(
+                    ["rvc-python"], rvc_install=True, rvc_repair=True
+                )
+            else:
+                rvc_result = _show_startup_recovery_window(["rvc-python"], rvc_install=True)
             if isinstance(rvc_result, dict) and rvc_result.get("unsafe"):
                 _startup_dependency_failure(
                     "Процессы установки RVC не остановились. Закройте их вручную до перезапуска; файлы восстановления сохранены."

@@ -6,9 +6,13 @@ from engine.settings_store import load_settings, save_settings
 from i18n import t
 
 
-def request_rvc_install_restart(parent):
+def request_rvc_install_restart(parent, *, force_repair=False):
     settings = load_settings()
     settings["install_rvc_on_startup"] = True
+    if force_repair:
+        settings["repair_rvc_on_startup"] = True
+    else:
+        settings.pop("repair_rvc_on_startup", None)
     if not save_settings(settings):
         messagebox.showerror(
             t("dlg_rvc_runtime_title"), t("dlg_rvc_schedule_failed"), parent=parent
@@ -20,6 +24,7 @@ def request_rvc_install_restart(parent):
         restart()
     except Exception as error:
         settings["install_rvc_on_startup"] = False
+        settings.pop("repair_rvc_on_startup", None)
         save_settings(settings)
         messagebox.showerror(
             t("dlg_rvc_runtime_title"), t("dlg_rvc_restart_failed", str(error)), parent=parent

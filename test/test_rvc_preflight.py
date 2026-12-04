@@ -209,3 +209,24 @@ else:
         env=dict(os.environ, PYTHONUTF8="1"),
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_explicit_rvc_repair_is_scheduled_and_cleared_on_restart_failure(monkeypatch):
+    pytest.importorskip("tkinter")
+    from engine.gui import rvc_install_prompt
+    import engine.updater
+
+    settings = {"other": 1}
+    saved = []
+    monkeypatch.setattr(rvc_install_prompt, "load_settings", lambda: settings)
+    monkeypatch.setattr(
+        rvc_install_prompt, "save_settings", lambda value: saved.append(dict(value)) or True
+    )
+    monkeypatch.setattr(
+        engine.updater, "restart", lambda: (_ for _ in ()).throw(RuntimeError("failed"))
+    )
+    monkeypatch.setattr(rvc_install_prompt.messagebox, "showerror", lambda *args, **kwargs: None)
+    assert not rvc_install_prompt.request_rvc_install_restart(object(), force_repair=True)
+    assert saved[0]["repair_rvc_on_startup"] is True
+    assert "repair_rvc_on_startup" not in saved[-1]
+    assert not saved[-1]["install_rvc_on_startup"]

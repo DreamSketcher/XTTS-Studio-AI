@@ -111,3 +111,22 @@ def test_failed_process_termination_preserves_stage_and_journal(tmp_path):
     assert (site / "original").read_text() == "safe"
     assert (tmp_path / ".xtts-torch-transaction.json").exists()
     assert len(list(tmp_path.glob(".xtts-torch-stage-*"))) == 1
+
+
+def test_explicit_repair_does_not_silently_skip_work(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    (site / "rvc_python").mkdir(parents=True)
+    monkeypatch.setattr(rvc_setup, "SITE_PACKAGES", str(site))
+    monkeypatch.setattr("engine.install_lock.INSTALL_LOCK", InstallLock(tmp_path / "lock"))
+    monkeypatch.setattr(
+        "engine.env_core.torch_setup.torch_status", lambda *args: {"installed": False}
+    )
+    marker = []
+
+    def fake_staged(*args, **kwargs):
+        marker.append(True)
+        return {"installed": True}
+
+    monkeypatch.setattr("engine.staged_install.staged_install", fake_staged)
+    assert rvc_setup.install_rvc(force_repair=True)["installed"]
+    assert marker == [True]

@@ -713,11 +713,11 @@ class EnvSettingsWindow(ctk.CTkToplevel):
         def start_targeted_install(pkg_key, pip_spec):
             if pkg_key == "rvc_python":
                 if mb.askyesno(
-                    t("dlg_rvc_runtime_title"), t("dlg_rvc_runtime_install"), parent=self
+                    t("dlg_rvc_runtime_title"), t("dlg_rvc_runtime_repair"), parent=self
                 ):
                     from engine.gui.rvc_install_prompt import request_rvc_install_restart
 
-                    request_rvc_install_restart(self)
+                    request_rvc_install_restart(self, force_repair=True)
                 return
             confirmed = mb.askyesno(
                 t("update_title"),
