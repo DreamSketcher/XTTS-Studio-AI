@@ -66,6 +66,10 @@ def test_worker_uses_own_paths_even_when_pythonpath_is_poisoned(tmp_path):
     assert "ISOLATED" in result.stdout
     assert "-I" in environment.worker_command() and "-S" in environment.worker_command()
     assert "PYTHONPATH" not in environment.worker_env()
+    bootstrap = environment.ISOLATION_BOOTSTRAP + "print('Проверка')"
+    result = subprocess.run([sys.executable, "-I", "-S", "-c", bootstrap], capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.decode("utf-8").strip() == "Проверка"
 
 
 def test_worker_checks_pinned_assets_in_stable_dir_not_package_dir(tmp_path, monkeypatch):

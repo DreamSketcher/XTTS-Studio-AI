@@ -15,6 +15,8 @@ RVC_ASSETS = RVC_HOME / "assets"
 # under -I -S. Strip those before inserting the one selected RVC stack.
 ISOLATION_BOOTSTRAP = (
     "import os,sys; "
+    "[stream.reconfigure(encoding='utf-8',errors='backslashreplace') "
+    "for stream in (sys.stdout,sys.stderr) if stream is not None and hasattr(stream,'reconfigure')]; "
     "sys.path[:]=[p for p in sys.path if not any(part.lower() in ('site-packages','dist-packages') "
     "for part in os.path.normpath(p).replace(chr(92),'/').split('/'))]; "
 )
