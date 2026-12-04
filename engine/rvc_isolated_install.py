@@ -63,7 +63,9 @@ def _seed(stage, variant):
             emit,
         )
         if rc:
-            raise RuntimeError(f"Установка зависимостей отдельного RVC завершилась с кодом {rc}")
+            raise RuntimeError(
+                f"Установка зависимостей отдельного RVC завершилась с кодом {rc}: {output[-1700:]}"
+            )
 
     if variant not in _TORCH_INDEX_URLS:
         raise RuntimeError(f"Нет поддерживаемой сборки PyTorch для RVC: {variant}")
