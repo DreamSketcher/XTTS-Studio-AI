@@ -53,5 +53,12 @@ jobs:
         run: |
           python -c "import engine.gui.generation"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pytest -q --tb=short test/test_rvc_preview_diagnostics.py test/test_rvc_isolated.py test/test_rvc_preflight.py test/test_rvc_pipeline.py test/test_rvc_setup.py test/test_rvc_assets.py test/test_resumable_download.py test/test_rvc_assets_windows.py test/test_generation.py test/test_rvc_catalog.py test/test_console_diagnostics.py test/test_diagnostics_windows.py test/test_console_batching.py test/test_theme_manager.py
-          exit $LASTEXITCODE
+          python -m pytest -q --tb=short test/test_rvc_preview_diagnostics.py test/test_rvc_isolated.py test/test_rvc_preflight.py test/test_rvc_pipeline.py test/test_rvc_setup.py test/test_rvc_assets.py test/test_resumable_download.py test/test_rvc_assets_windows.py test/test_generation.py test/test_rvc_catalog.py test/test_console_diagnostics.py test/test_diagnostics_windows.py test/test_console_batching.py test/test_theme_manager.py *> pytest-output.txt
+          $code = $LASTEXITCODE
+          $output = Get-Content pytest-output.txt -Raw
+          Write-Host $output
+          if ($code -ne 0) {
+            $encoded = $output.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$encoded"
+            exit $code
+          }
