@@ -76,8 +76,11 @@ def _seed(stage, variant):
             "torch==2.2.2",
             "torchaudio==2.2.2",
             "torchvision==0.17.2",
+            frozen["numpy"],
             "--index-url",
             _TORCH_INDEX_URLS[variant],
+            "--extra-index-url",
+            "https://pypi.org/simple",
         ]
     )
     constraints = Path(rvc_setup.PORTABLE_TEMP_DIR) / "rvc_isolated_constraints.txt"
