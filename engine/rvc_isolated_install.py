@@ -63,9 +63,10 @@ def _seed(stage, variant):
             emit,
         )
         if rc:
-            raise RuntimeError(
-                f"Установка зависимостей отдельного RVC завершилась с кодом {rc}: {output[-1700:]}"
-            )
+            start = output.find("The conflict is caused by:")
+            detail = output[start : start + 1600] if start >= 0 else output[-1600:]
+            detail = " ".join(detail.split())
+            raise RuntimeError(f"Установка зависимостей RVC завершилась с кодом {rc}: {detail}")
 
     if variant not in _TORCH_INDEX_URLS:
         raise RuntimeError(f"Нет поддерживаемой сборки PyTorch для RVC: {variant}")
