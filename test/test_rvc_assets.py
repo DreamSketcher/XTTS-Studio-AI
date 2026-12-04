@@ -1,3 +1,4 @@
+import os
 import hashlib
 import types
 from pathlib import Path
@@ -110,3 +111,43 @@ def test_library_without_guard_hook_is_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(rvc_assets, "package_dir", lambda: tmp_path)
     with pytest.raises(RuntimeError, match="Несовместимая"):
         _create_verified_rvc_engine(types.SimpleNamespace(), "cpu:0")
+
+
+def test_isolated_can_reuse_verified_shared_assets_without_copy(assets, tmp_path, monkeypatch):
+    from engine import rvc_environment
+
+    shared = tmp_path / "shared" / "base_model"
+    shared.mkdir(parents=True)
+    for name, data in assets.items():
+        (shared / name).write_bytes(data)
+    isolated = tmp_path / "isolated-assets"
+    monkeypatch.setattr(rvc_assets, "shared_package_dir", lambda: shared.parent)
+    monkeypatch.setattr(rvc_environment, "mode", lambda: "isolated")
+    monkeypatch.setattr(rvc_environment, "is_worker", lambda: False)
+    rvc_assets.reuse_shared_assets(isolated)
+    for name, data in assets.items():
+        target = isolated / "base_model" / name
+        assert target.read_bytes() == data
+        assert os.path.samefile(target, shared / name)
+    assert rvc_assets.missing_files(isolated) == []
+
+
+def test_isolated_never_links_unverified_or_overwrites_existing_assets(
+    assets, tmp_path, monkeypatch
+):
+    from engine import rvc_environment
+
+    shared = tmp_path / "shared" / "base_model"
+    shared.mkdir(parents=True)
+    (shared / "one.pt").write_bytes(b"wrong")
+    (shared / "two.onnx").write_bytes(assets["two.onnx"])
+    target = tmp_path / "isolated" / "base_model"
+    target.mkdir(parents=True)
+    (target / "two.onnx").write_bytes(b"existing")
+    monkeypatch.setattr(rvc_assets, "shared_package_dir", lambda: shared.parent)
+    monkeypatch.setattr(rvc_environment, "mode", lambda: "isolated")
+    monkeypatch.setattr(rvc_environment, "is_worker", lambda: False)
+    rvc_assets.reuse_shared_assets(target.parent)
+    assert not (target / "one.pt").exists()
+    assert (target / "two.onnx").read_bytes() == b"existing"
+    assert (shared / "one.pt").read_bytes() == b"wrong"

@@ -27,11 +27,8 @@ FILES = (
 TOTAL = sum(size for _, size, _ in FILES)
 
 
-def package_dir():
-    from engine import rvc_environment
-
-    if rvc_environment.is_worker() or rvc_environment.mode() == "isolated":
-        return rvc_environment.RVC_ASSETS
+def shared_package_dir():
+    """Locate the currently importable shared package without importing it."""
     spec = importlib.util.find_spec("rvc_python")
     if spec is None or not spec.submodule_search_locations:
         raise RuntimeError("Библиотека rvc-python не установлена")
@@ -39,6 +36,14 @@ def package_dir():
     if len(locations) != 1:
         raise RuntimeError("Не удалось определить единственный каталог rvc-python")
     return Path(locations[0])
+
+
+def package_dir():
+    from engine import rvc_environment
+
+    if rvc_environment.is_worker() or rvc_environment.mode() == "isolated":
+        return rvc_environment.RVC_ASSETS
+    return shared_package_dir()
 
 
 def _valid(path, size, expected, control=None):
@@ -57,6 +62,41 @@ def _valid(path, size, expected, control=None):
         return digest.hexdigest() == expected
     except OSError:
         return False
+
+
+def reuse_shared_assets(directory, control=None, progress_cb=None):
+    """Link already verified shared weights when supported, without copying data.
+
+    Failure to link (e.g. FAT or a different volume) is non-fatal; the normal
+    consented downloader can fetch any missing files instead. Existing files in
+    either environment are never modified or replaced here.
+    """
+    from engine import rvc_environment
+
+    if rvc_environment.mode() != "isolated" or rvc_environment.is_worker():
+        return
+    try:
+        source_dir = shared_package_dir() / "base_model"
+    except (ImportError, RuntimeError, ValueError):
+        return
+    target_dir = Path(directory) / "base_model"
+    with installation("reuse RVC auxiliary weights"):
+        for name, size, digest in FILES:
+            if control:
+                control.checkpoint()
+            src, dest = source_dir / name, target_dir / name
+            if dest.exists() or src.is_symlink():
+                continue
+            if progress_cb:
+                progress_cb({"stage": "verify", "file": name})
+            if not _valid(src, size, digest, control):
+                continue
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                os.link(src, dest)
+            except OSError:
+                # Never fall back to an implicit copy; keep the original intact.
+                continue
 
 
 def missing_files(directory, control=None, progress_cb=None):

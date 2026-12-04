@@ -15,6 +15,9 @@ def _worker(events, control, directory, operation):
     # No Tk objects in this thread: their finalizers must run on the UI thread.
     try:
         if operation == "check":
+            rvc_assets.reuse_shared_assets(
+                directory, control, lambda e: events.put(("progress", e))
+            )
             result = rvc_assets.missing_files(
                 directory, control, lambda e: events.put(("progress", e))
             )
