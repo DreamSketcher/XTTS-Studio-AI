@@ -123,7 +123,12 @@ class EnvironmentTransaction:
         self.data = None
         return True
 
-    def prepare(self):
+    def prepare(self, cancel_cb=None):
+        def check_cancel():
+            if cancel_cb and cancel_cb():
+                raise RuntimeError("Установка отменена при копировании окружения")
+
+        check_cancel()
         self.parent.mkdir(parents=True, exist_ok=True)
         if self.journal.exists():
             raise RuntimeError("Сначала восстановите незавершённую установку")
@@ -133,7 +138,9 @@ class EnvironmentTransaction:
         # original or an external directory.
         if self.site.exists():
             for root, dirs, files in os.walk(self.site, followlinks=False):
+                check_cancel()
                 for name in dirs + files:
+                    check_cancel()
                     path = Path(root) / name
                     if _is_link_or_reparse(path):
                         raise RuntimeError(f"Ссылки/junction в окружении не поддерживаются: {path}")
@@ -148,7 +155,23 @@ class EnvironmentTransaction:
         self._write()
         stage = self.parent / self.data["stage"]
         if self.data["had_site"]:
-            shutil.copytree(self.site, stage, symlinks=False)
+            if cancel_cb is None:
+                shutil.copytree(self.site, stage, symlinks=False)
+            else:
+
+                def copy_checked(src, dst):
+                    check_cancel()
+                    with open(src, "rb") as source, open(dst, "wb") as target:
+                        while True:
+                            check_cancel()
+                            block = source.read(1024 * 1024)
+                            if not block:
+                                break
+                            target.write(block)
+                    shutil.copystat(src, dst)
+                    return dst
+
+                shutil.copytree(self.site, stage, symlinks=False, copy_function=copy_checked)
         else:
             stage.mkdir()
         return str(stage)

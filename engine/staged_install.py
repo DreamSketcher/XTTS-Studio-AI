@@ -16,7 +16,7 @@ def staged_install(site_packages, build, verify, progress_cb=None, cancel_cb=Non
         if progress_cb:
             progress_cb("Создаю копию окружения для безопасной установки...")
         check_cancel()
-        stage = tx.prepare()
+        stage = tx.prepare(cancel_cb=cancel_cb) if cancel_cb else tx.prepare()
         check_cancel()
         result = build(stage)
         check_cancel()
@@ -31,6 +31,12 @@ def staged_install(site_packages, build, verify, progress_cb=None, cancel_cb=Non
         tx.commit()
         return result
     except BaseException as exc:
+        from engine.cancellable_process import ProcessTreeStopError
+
+        if isinstance(exc, ProcessTreeStopError):
+            # Keep the durable journal and stage intact while a process may
+            # still be writing there; it is unsafe to start recovery now.
+            raise
         try:
             tx.recover()
         except Exception as rollback_exc:

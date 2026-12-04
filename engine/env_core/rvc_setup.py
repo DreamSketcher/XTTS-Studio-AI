@@ -328,7 +328,7 @@ def _baseline_versions(site_packages, requirements):
     return {name: tuple(sorted(versions)) for name, versions in result.items()}
 
 
-def install_rvc(progress_cb=None, *, _lock_held=False) -> dict:
+def install_rvc(progress_cb=None, *, _lock_held=False, cancel_event=None) -> dict:
     from engine.install_lock import installation
     from engine.staged_install import staged_install
     from engine.env_core.torch_setup import torch_status
@@ -338,7 +338,52 @@ def install_rvc(progress_cb=None, *, _lock_held=False) -> dict:
         from engine.install_transaction import EnvironmentTransaction
 
         EnvironmentTransaction(SITE_PACKAGES).recover()
-        before = torch_status()
+        if cancel_event and cancel_event.is_set():
+            raise InterruptedError("Установка RVC отменена")
+
+        def probe(kind, target):
+            if cancel_event is None:
+                return rvc_status(target) if kind == "rvc" else torch_status(target)
+            import json
+            from engine.cancellable_process import run_cancellable
+
+            script = (
+                "import sys,json; sys.path.insert(0,sys.argv[1]); "
+                "from engine.env_core.rvc_setup import rvc_status; "
+                "from engine.env_core.torch_setup import torch_status; "
+                "result=(rvc_status if sys.argv[2]=='rvc' else torch_status)(sys.argv[3]); "
+                "print('RVC_PROBE_JSON='+json.dumps(result),flush=True)"
+            )
+            results = []
+
+            def capture(line):
+                if line.startswith("RVC_PROBE_JSON="):
+                    results.append(json.loads(line[len("RVC_PROBE_JSON=") :]))
+                elif progress_cb:
+                    progress_cb(line)
+
+            run_cancellable(
+                [PYTHON_EXE, "-u", "-c", script, BASE_DIR, kind, str(target)],
+                cwd=BASE_DIR,
+                env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+                cancel_event=cancel_event,
+                progress_cb=capture,
+            )
+            if len(results) != 1:
+                raise RuntimeError("Не удалось получить результат проверки окружения RVC")
+            return results[0]
+
+        if os.path.isdir(os.path.join(SITE_PACKAGES, "rvc_python")):
+            existing = probe("rvc", SITE_PACKAGES)
+            if cancel_event and cancel_event.is_set():
+                raise InterruptedError("Установка RVC отменена")
+            if existing.get("installed"):
+                if progress_cb:
+                    progress_cb(
+                        "RVC уже установлен и проверен; копирование окружения не требуется."
+                    )
+                return existing
+        before = probe("torch", SITE_PACKAGES) if cancel_event else torch_status()
         requirements = parse_requirements_txt()
         baseline = _baseline_versions(SITE_PACKAGES, requirements)
 
@@ -352,20 +397,60 @@ def install_rvc(progress_cb=None, *, _lock_held=False) -> dict:
                     "Установка RVC изменила версии базовых пакетов: " + ", ".join(sorted(changed))
                 )
 
-            status = rvc_status(target)
+            status = probe("rvc", target)
             if not status.get("installed"):
                 raise RuntimeError(f"RVC не прошёл проверку: {status.get('error')}")
             if before.get("installed"):
-                after = torch_status(target)
+                after = probe("torch", target)
                 fields = ("version", "torchaudio_version", "torchvision_version", "cuda_runtime")
                 if not after.get("installed") or any(before.get(k) != after.get(k) for k in fields):
                     raise RuntimeError("Установка RVC изменила или повредила рабочий PyTorch")
                 if before.get("cuda_kernel_ok") and not after.get("cuda_kernel_ok"):
                     raise RuntimeError("После установки RVC проверка CUDA больше не проходит")
 
-        return staged_install(
-            SITE_PACKAGES, lambda stage: _install_rvc(progress_cb, stage), verify, progress_cb
-        )
+        def build(stage):
+            if cancel_event is None:
+                return _install_rvc(progress_cb, stage)
+            from engine.cancellable_process import run_cancellable
+
+            # A dedicated process group lets cancellation stop pip and its child
+            # builds before the transaction rolls back the disposable copy.
+            script = (
+                "import sys; sys.path.insert(0, sys.argv[1]); "
+                "from engine.env_core.rvc_setup import _install_rvc; "
+                "_install_rvc(lambda line: print(line, flush=True), sys.argv[2])"
+            )
+            env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+            run_cancellable(
+                [PYTHON_EXE, "-u", "-c", script, BASE_DIR, stage],
+                cwd=BASE_DIR,
+                env=env,
+                cancel_event=cancel_event,
+                progress_cb=progress_cb,
+            )
+            return {"installed": True}
+
+        try:
+            return staged_install(
+                SITE_PACKAGES,
+                build,
+                verify,
+                progress_cb,
+                cancel_cb=cancel_event.is_set if cancel_event else None,
+            )
+        except Exception as exc:
+            from engine.cancellable_process import ProcessTreeStopError
+
+            if (
+                cancel_event
+                and cancel_event.is_set()
+                and not isinstance(exc, ProcessTreeStopError)
+                and "Откат не выполнен" not in str(exc)
+            ):
+                raise InterruptedError(
+                    "Установка RVC отменена; исходное окружение сохранено"
+                ) from exc
+            raise
 
 
 def _install_rvc(progress_cb=None, site_packages=None) -> dict:

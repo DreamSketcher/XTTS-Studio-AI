@@ -179,6 +179,40 @@ def _windows_child(temp_dir):
         install("cpu")
         assert scan(diagnosis)["ok"]
 
+    # The RVC cancel button must reach the live installer and close only after
+    # it has stopped; the main thread continues to own all Tk operations.
+    def cancellable_install(progress_cb, *, cancel_event, **kwargs):
+        progress_cb("Установка RVC работает")
+        if not cancel_event.wait(5):
+            raise AssertionError("cancel button did not signal installer")
+        raise InterruptedError("cancelled")
+
+    rvc_setup.install_rvc = cancellable_install
+
+    class CancellingTk(CheckedTk):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.after(200, self.click_cancel)
+
+        def click_cancel(self):
+            def walk(widget):
+                for child in widget.winfo_children():
+                    if isinstance(child, tk.Button) and child.cget("text") == "Отмена":
+                        child.invoke()
+                        return True
+                    if walk(child):
+                        return True
+                return False
+
+            if not walk(self):
+                violations.append("RVC cancel button not found")
+
+    tk.Tk = CancellingTk
+    result = recovery(["rvc-python"], rvc_install=True)
+    assert result.get("cancelled") and not result["ok"]
+    assert not install_lock.INSTALL_LOCK.running
+    tk.Tk = CheckedTk
+
     def failed_install(progress_cb, **kwargs):
         raise RuntimeError("synthetic install failure")
 

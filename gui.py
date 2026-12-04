@@ -488,6 +488,7 @@ def _show_startup_recovery_window_impl(
     buttons = tk.Frame(win, bg="#2b2b2b")
     buttons.pack(padx=20, pady=8, anchor="e")
     control = DownloadControl()
+    rvc_cancel = threading.Event()
     state = {"paused": False, "cancelled": False, "download": False}
     outcome = {"ok": False, "reported": False, "error": None}
     pause_button = None
@@ -515,6 +516,16 @@ def _show_startup_recovery_window_impl(
         pause_button = tk.Button(buttons, text="Пауза", command=toggle_pause, state="disabled")
         pause_button.pack(side="left", padx=5)
         cancel_button = tk.Button(buttons, text="Отмена", command=cancel_download)
+        cancel_button.pack(side="left")
+    elif rvc_install:
+
+        def cancel_rvc():
+            state["cancelled"] = True
+            rvc_cancel.set()
+            cancel_button.config(state="disabled", text="Остановка...")
+            lbl_status.config(text="Останавливаем установку и восстанавливаем окружение...")
+
+        cancel_button = tk.Button(buttons, text="Отмена", command=cancel_rvc)
         cancel_button.pack(side="left")
     else:
         tk.Label(
@@ -587,7 +598,7 @@ def _show_startup_recovery_window_impl(
             pass
 
     # Never destroy this window while the background installer is writing.
-    win.protocol("WM_DELETE_WINDOW", lambda: None)
+    win.protocol("WM_DELETE_WINDOW", cancel_rvc if rvc_install else lambda: None)
 
     def _recovery_thread():
         lock_acquired = False
@@ -668,7 +679,11 @@ def _show_startup_recovery_window_impl(
             if rvc_install:
                 from engine.env_core.rvc_setup import install_rvc
 
-                install_rvc(progress_cb=progress_cb, _lock_held=True)
+                try:
+                    install_rvc(progress_cb=progress_cb, _lock_held=True, cancel_event=rvc_cancel)
+                except InterruptedError:
+                    outcome["cancelled"] = True
+                    return
                 outcome["ok"] = True
                 bridge.post(
                     lambda: messagebox.showinfo(
@@ -732,6 +747,10 @@ def _show_startup_recovery_window_impl(
                     ),
                 )
         except BaseException as e:
+            from engine.cancellable_process import ProcessTreeStopError
+
+            if isinstance(e, ProcessTreeStopError):
+                outcome["unsafe"] = True
             err_trace = traceback.format_exc()
             _log_startup_error(err_trace)
             outcome["error"] = f"{type(e).__name__}: {e}"
@@ -954,7 +973,11 @@ def _ensure_dependencies_before_startup():
             st["install_rvc_on_startup"] = False
             if not save_settings(st):
                 _startup_dependency_failure("Не удалось сохранить состояние установки RVC.")
-            _show_startup_recovery_window(["rvc-python"], rvc_install=True)
+            rvc_result = _show_startup_recovery_window(["rvc-python"], rvc_install=True)
+            if isinstance(rvc_result, dict) and rvc_result.get("unsafe"):
+                _startup_dependency_failure(
+                    "Процессы установки RVC не остановились. Закройте их вручную до перезапуска; файлы восстановления сохранены."
+                )
         # Если затребована безопасная переустановка после рестарта
         auto_variant = st.get("install_variant_on_startup")
         if auto_variant:

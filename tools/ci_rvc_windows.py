@@ -4,6 +4,7 @@ import sys
 import os
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from engine import first_run
@@ -30,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix="xtts rvc test ", dir=Path.cwd()) as dir
     print("Installing real pinned base environment", flush=True)
     first_run.install_first_environment(progress_cb=progress)
     print("Installing optional RVC into staged environment", flush=True)
-    rvc_setup.install_rvc(progress_cb=progress)
+    rvc_setup.install_rvc(progress_cb=progress, cancel_event=threading.Event())
     status = rvc_setup.rvc_status(str(target))
     assert status.get("installed"), status
     assert torch_setup.torch_status(str(target)).get("installed")

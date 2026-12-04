@@ -211,6 +211,11 @@ def test_rvc_internal_pip_commands_target_only_staging(env, tmp_path, monkeypatc
     monkeypatch.setattr(rvc, "PORTABLE_TEMP_DIR", str(tmp_path / "temp"))
     monkeypatch.setattr(rvc, "PORTABLE_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(
+        rvc,
+        "_download_verified_wheel",
+        lambda url, name, expected, cache, progress_cb=None: str(tmp_path / name),
+    )
+    monkeypatch.setattr(
         diagnostics,
         "parse_requirements_txt",
         lambda: {"numpy": "numpy==1.26.4", "pyyaml": "PyYAML==6.0.2"},
@@ -226,7 +231,7 @@ def test_rvc_internal_pip_commands_target_only_staging(env, tmp_path, monkeypatc
         commands.append(cmd)
         assert cmd[cmd.index("--target") + 1] == str(stage)
         assert kwargs["env"]["PYTHONPATH"].split(__import__("os").pathsep)[0] == str(stage)
-        if "rvc-python" in cmd:
+        if any(str(item).endswith(rvc._RVC_WHEEL) for item in cmd):
             metadata = stage / "rvc_python-1.0.dist-info"
             metadata.mkdir()
             (metadata / "METADATA").write_text(
@@ -445,6 +450,11 @@ def test_rvc_windows_fairseq_dependency_repair_stays_in_copy(env, tmp_path, monk
     monkeypatch.setattr(rvc, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(rvc, "PORTABLE_TEMP_DIR", str(tmp_path / "temp"))
     monkeypatch.setattr(rvc, "PORTABLE_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(
+        rvc,
+        "_download_verified_wheel",
+        lambda url, name, expected, cache, progress_cb=None: str(tmp_path / name),
+    )
     monkeypatch.setattr(rvc.sys, "platform", "win32")
     monkeypatch.setattr(
         diagnostics,
@@ -475,7 +485,7 @@ def test_rvc_windows_fairseq_dependency_repair_stays_in_copy(env, tmp_path, monk
             (dist / "METADATA").write_text(
                 "Name: fairseq\nVersion: 0.12\nRequires-Dist: sacrebleu\nRequires-Dist: dataclasses\nRequires-Dist: random-helper>=1\n"
             )
-        if "rvc-python" in cmd:
+        if any(str(item).endswith(rvc._RVC_WHEEL) for item in cmd):
             dist = stage / "rvc_python-1.0.dist-info"
             dist.mkdir()
             (dist / "METADATA").write_text(
@@ -486,6 +496,12 @@ def test_rvc_windows_fairseq_dependency_repair_stays_in_copy(env, tmp_path, monk
     def capture(cmd, env, progress_cb=None):
         cmds.append(cmd)
         assert cmd[cmd.index("--target") + 1] == str(stage)
+        if any("fairseq-0.12" in str(item) for item in cmd):
+            dist = stage / "fairseq-0.12.dist-info"
+            dist.mkdir(exist_ok=True)
+            (dist / "METADATA").write_text(
+                "Name: fairseq\nVersion: 0.12\nRequires-Dist: sacrebleu\nRequires-Dist: dataclasses\nRequires-Dist: random-helper>=1\n"
+            )
         if "sacrebleu" in cmd:
             dist = stage / "sacrebleu-1.dist-info"
             dist.mkdir(exist_ok=True)
@@ -511,6 +527,11 @@ def test_unknown_missing_rvc_module_is_not_installed_automatically(env, tmp_path
     monkeypatch.setattr(rvc, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(rvc, "PORTABLE_TEMP_DIR", str(tmp_path / "temp"))
     monkeypatch.setattr(rvc, "PORTABLE_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(
+        rvc,
+        "_download_verified_wheel",
+        lambda url, name, expected, cache, progress_cb=None: str(tmp_path / name),
+    )
     monkeypatch.setattr(diagnostics, "parse_requirements_txt", lambda: {})
     monkeypatch.setattr(diagnostics, "_read_pip_output", lambda *a: None)
     monkeypatch.setattr(
@@ -522,7 +543,7 @@ def test_unknown_missing_rvc_module_is_not_installed_automatically(env, tmp_path
 
     def popen(cmd, **kw):
         calls.append(cmd)
-        if "rvc-python" in cmd:
+        if any(str(item).endswith(rvc._RVC_WHEEL) for item in cmd):
             dist = stage / "rvc_python-1.dist-info"
             dist.mkdir()
             (dist / "METADATA").write_text("Name: rvc-python\nVersion: 1\n")
