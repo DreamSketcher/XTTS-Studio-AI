@@ -1,0 +1,131 @@
+"""Parameter preview diagnostics and isolated worker tracing without ML downloads."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from engine import rvc_preview, rvc_pipeline, rvc_environment
+
+
+def request(tmp_path):
+    source = tmp_path / "reference.wav"
+    source.write_bytes(b"source")
+    return {
+        "reference_path": str(source),
+        "cache_path": str(tmp_path / "cache.wav"),
+        "model_name": "voice",
+        "f0_method": "rmvpe",
+        "index_rate": 0.75,
+        "pitch_shift": 0,
+    }
+
+
+def test_preview_failure_is_reported_and_temporary_files_cleaned(tmp_path, monkeypatch):
+    req = request(tmp_path)
+    trace = []
+    monkeypatch.setattr(rvc_preview, "diagnostic_emit", lambda *a, **kw: trace.append((a, kw)))
+    temp = tmp_path / "source.wav"
+    temp.write_bytes(b"clip")
+
+    def fail(**kwargs):
+        assert kwargs["trace_id"] == "request-1"
+        Path(kwargs["output_path"]).write_bytes(b"partial")
+        raise RuntimeError("asset missing")
+
+    with pytest.raises(RuntimeError, match="asset missing"):
+        rvc_preview.render_parameter_preview(
+            req,
+            SimpleNamespace(run_inference_via_lib=fail),
+            lambda _: (str(temp), str(temp)),
+            lambda *a, **kw: pytest.fail("must not prune"),
+            "request-1",
+        )
+    assert not temp.exists()
+    assert not Path(req["cache_path"] + ".part.wav").exists()
+    assert not Path(req["cache_path"]).exists()
+    assert any(
+        item[0][0] == "RVC preview failed" and "asset missing" in str(item[1]["error"])
+        for item in trace
+    )
+
+
+def test_preview_success_publishes_and_reports(tmp_path, monkeypatch):
+    req = request(tmp_path)
+    trace = []
+    monkeypatch.setattr(rvc_preview, "diagnostic_emit", lambda *a, **kw: trace.append((a, kw)))
+    pruned = []
+
+    def convert(**kwargs):
+        Path(kwargs["output_path"]).write_bytes(b"audio")
+
+    rvc_preview.render_parameter_preview(
+        req,
+        SimpleNamespace(run_inference_via_lib=convert),
+        lambda path: (path, None),
+        lambda *a, **kw: pruned.append((a, kw)),
+        "request-2",
+    )
+    assert Path(req["cache_path"]).read_bytes() == b"audio"
+    assert pruned == [(("voice",), {"keep": 6})]
+    assert any(a[0] == "RVC preview complete" and "request-2" in a[1] for a, _ in trace)
+
+
+def test_isolated_worker_progress_is_streamed_and_error_tail_retained(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(rvc_pipeline, "diagnostic_emit", lambda *a, **kw: seen.append((a, kw)))
+    script = "import sys; print('[Диагностика 01:02:03] RVC model: loaded',flush=True); print('detail from traceback', file=sys.stderr); sys.exit(2)"
+    result = rvc_pipeline._run_traced_rvc_worker(
+        [sys.executable, "-u", "-c", script],
+        env=os.environ.copy(),
+        cwd=str(tmp_path),
+        trace_id="req",
+        timeout=10,
+    )
+    assert result.returncode == 2
+    assert "detail from traceback" in result.stderr
+    assert any(
+        a[0] == "RVC worker progress" and "loaded" in a[1] and "id=req" in a[1] for a, _ in seen
+    )
+
+
+def test_traced_worker_timeout_terminates_child(tmp_path):
+    with pytest.raises(subprocess.TimeoutExpired):
+        rvc_pipeline._run_traced_rvc_worker(
+            [sys.executable, "-u", "-c", "import time; time.sleep(60)"],
+            env=os.environ.copy(),
+            cwd=str(tmp_path),
+            trace_id="req",
+            timeout=0.2,
+        )
+
+
+def test_traced_isolated_failure_propagates_error_and_trace(tmp_path, monkeypatch):
+    monkeypatch.setattr(rvc_environment, "mode", lambda: "isolated")
+    monkeypatch.setattr(rvc_environment, "is_worker", lambda: False)
+    monkeypatch.setattr(rvc_pipeline, "diagnostics_enabled", lambda: True)
+    events = []
+    monkeypatch.setattr(rvc_pipeline, "diagnostic_emit", lambda *a, **kw: events.append((a, kw)))
+    model = tmp_path / "voice.pth"
+    model.write_bytes(b"trusted")
+    rvc_pipeline.mark_rvc_checkpoint_trusted(str(model))
+    wav = tmp_path / "source.wav"
+    wav.write_bytes(b"original")
+
+    def worker(cmd, **kwargs):
+        assert cmd[-2:] == ["--trace-id", "request-3"]
+        return SimpleNamespace(
+            returncode=1, stdout="worker start", stderr="Traceback\nmodel load failed"
+        )
+
+    monkeypatch.setattr(rvc_pipeline, "_run_traced_rvc_worker", worker)
+    with pytest.raises(rvc_pipeline.RVCPipelineError, match="model load failed"):
+        rvc_pipeline.RVCPostProcessor(str(tmp_path), "cpu").run_inference_via_lib(
+            str(wav), str(wav), "voice", trace_id="request-3"
+        )
+    assert wav.read_bytes() == b"original"
+    assert any(a[0] == "RVC worker exit" and "Traceback" in a[1] for a, _ in events)
+    assert any(a[0] == "RVC failed" and "request-3" in a[1] and kw.get("error") for a, kw in events)

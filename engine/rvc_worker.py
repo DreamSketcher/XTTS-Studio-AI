@@ -18,7 +18,13 @@ def main():
         "index-rate",
     ):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--trace-id", default="")
     args = parser.parse_args()
+    if args.trace_id:
+        # Set only by the parent when the user enabled diagnostics.
+        import engine.diagnostics
+
+        engine.diagnostics.enabled = lambda: True
     from engine.rvc_pipeline import RVCPostProcessor
 
     processor = RVCPostProcessor(models_dir=args.models_dir, device=args.device)
@@ -29,6 +35,7 @@ def main():
         pitch_shift=int(args.pitch),
         f0_method=args.method,
         index_rate=float(args.index_rate),
+        trace_id=args.trace_id,
     )
 
 

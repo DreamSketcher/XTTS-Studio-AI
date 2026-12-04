@@ -22,6 +22,7 @@ script = (
     rvc_environment.ISOLATION_BOOTSTRAP
     + "import runpy; sys.path.insert(0,sys.argv[1]); sys.path.insert(1,sys.argv[2]); "
     "import engine.rvc_environment as e; e.mode=lambda: 'isolated'; e.is_worker=lambda: False; "
+    "import engine.diagnostics as d; d.enabled=lambda: True; "
     "runpy.run_path(sys.argv[3],run_name='__main__')"
 )
 cmd = [

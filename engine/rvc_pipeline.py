@@ -3,12 +3,14 @@ import hashlib
 import importlib.util
 import json
 import logging
+import queue
 import os
 import subprocess
 import sys
 import time
 import threading
 import tempfile
+import uuid
 from typing import Optional, Dict, Any
 
 from engine.diagnostics import emit as diagnostic_emit, enabled as diagnostics_enabled
@@ -345,6 +347,62 @@ def _create_verified_rvc_engine(infer_module, device):
             infer_module.download_rvc_models = original
 
 
+def _run_traced_rvc_worker(cmd, *, env, cwd, trace_id, timeout=1800):
+    """Forward only opt-in diagnostic lines while draining both child pipes.
+
+    Bounded tails retain error details without allowing verbose libraries to
+    consume unlimited memory; timeout terminates the worker before returning.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    events = queue.Queue()
+
+    def reader(name, stream):
+        try:
+            for line in stream:
+                events.put((name, line))
+        finally:
+            stream.close()
+            events.put((name, None))
+
+    for name, stream in (("stdout", proc.stdout), ("stderr", proc.stderr)):
+        threading.Thread(target=reader, args=(name, stream), daemon=True).start()
+    tails = {"stdout": "", "stderr": ""}
+    finished = set()
+    deadline = time.monotonic() + timeout
+    try:
+        while len(finished) < 2:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            try:
+                name, line = events.get(timeout=min(0.2, remaining))
+            except queue.Empty:
+                continue
+            if line is None:
+                finished.add(name)
+                continue
+            tails[name] = (tails[name] + line)[-32000:]
+            if name == "stdout" and line.startswith("[Диагностика "):
+                diagnostic_emit("RVC worker progress", f"id={trace_id}; {line.rstrip()[:4000]}")
+        proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, tails["stdout"], tails["stderr"])
+
+
 class RVCPostProcessor:
     """
     Retrieval-based Voice Conversion (RVC) post-processor for XTTS Studio.
@@ -382,6 +440,59 @@ class RVCPostProcessor:
         index_rate: float = 0.75,
         pitch_shift: int = 0,
         f0_method: str = "rmvpe",
+        *,
+        trace_id: str = "",
+    ) -> str:
+        from engine import rvc_environment
+
+        trace_id = trace_id or uuid.uuid4().hex[:12]
+        started = time.monotonic()
+        tracing = diagnostics_enabled()
+        if tracing:
+            diagnostic_emit(
+                "RVC start",
+                f"id={trace_id}; mode={rvc_environment.mode()}; worker={rvc_environment.is_worker()}; "
+                f"python={sys.executable!r}; version={sys.version.split()[0]}; "
+                f"models_dir={self.models_dir!r}; input={os.path.abspath(input_path)!r}; "
+                f"input_exists={os.path.isfile(input_path)}; output={os.path.abspath(output_path)!r}; "
+                f"model={model_name!r}; device={self.device!r}; f0={f0_method!r}; "
+                f"pitch={pitch_shift}; index_rate={index_rate}",
+            )
+        try:
+            result = self._run_inference_via_lib(
+                input_path,
+                output_path,
+                model_name,
+                index_rate,
+                pitch_shift,
+                f0_method,
+                trace_id=trace_id,
+                tracing=tracing,
+            )
+        except Exception as error:
+            diagnostic_emit(
+                "RVC failed",
+                f"id={trace_id}; elapsed={time.monotonic() - started:.2f}s",
+                error=error,
+            )
+            raise
+        diagnostic_emit(
+            "RVC complete",
+            f"id={trace_id}; elapsed={time.monotonic() - started:.2f}s; output_exists={os.path.isfile(output_path)}",
+        )
+        return result
+
+    def _run_inference_via_lib(
+        self,
+        input_path,
+        output_path,
+        model_name,
+        index_rate,
+        pitch_shift,
+        f0_method,
+        *,
+        trace_id,
+        tracing,
     ) -> str:
         """
         Runs RVC voice conversion using rvc-python while keeping the console clean.
@@ -392,7 +503,7 @@ class RVCPostProcessor:
         model_path, index_path = _safe_model_paths(self.models_dir, model_name)
         diagnostic_emit(
             "RVC inference lookup",
-            f"model={model_name!r}; path={model_path!r}; file_exists={os.path.isfile(model_path)}; "
+            f"id={trace_id}; model={model_name!r}; path={model_path!r}; file_exists={os.path.isfile(model_path)}; "
             f"index_exists={os.path.isfile(index_path)}; device={self.device!r}",
         )
 
@@ -407,8 +518,13 @@ class RVCPostProcessor:
             f"[RVC] Модель: {model_name} | устройство: {device_label} | "
             f"index: {float(index_rate):.2f} | pitch: {int(pitch_shift):+d} | f0: {method}"
         )
+        diagnostic_emit("RVC checkpoint", f"id={trace_id}; checking model trust and file")
         require_rvc_checkpoint_trusted(model_path)
         _validate_rvc_checkpoint(model_path)
+        diagnostic_emit(
+            "RVC checkpoint",
+            f"id={trace_id}; trusted=True; model_size={os.path.getsize(model_path)}; index_exists={bool(actual_index_path)}",
+        )
 
         try:
             from engine import rvc_environment
@@ -439,17 +555,32 @@ class RVCPostProcessor:
                         "--index-rate",
                         str(float(index_rate)),
                     ]
-                    result = subprocess.run(
-                        cmd,
-                        cwd=rvc_environment.BASE_DIR,
-                        env=rvc_environment.worker_env(),
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=1800,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    )
+                    env = rvc_environment.worker_env()
+                    if tracing:
+                        cmd += ["--trace-id", trace_id]
+                        diagnostic_emit(
+                            "RVC worker launching",
+                            f"id={trace_id}; executable={cmd[0]!r}; site={str(rvc_environment.RVC_SITE)!r}; assets={str(rvc_environment.RVC_ASSETS)!r}",
+                        )
+                        result = _run_traced_rvc_worker(
+                            cmd, cwd=rvc_environment.BASE_DIR, env=env, trace_id=trace_id
+                        )
+                        diagnostic_emit(
+                            "RVC worker exit",
+                            f"id={trace_id}; code={result.returncode}; stdout_tail={result.stdout[-8000:]!r}; stderr_tail={result.stderr[-12000:]!r}",
+                        )
+                    else:
+                        result = subprocess.run(
+                            cmd,
+                            cwd=rvc_environment.BASE_DIR,
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=1800,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
                     if result.returncode:
                         raise RVCPipelineError(
                             "Отдельный RVC завершился с ошибкой: "
@@ -465,6 +596,7 @@ class RVCPostProcessor:
                 return output_path
             # Импорт ленивый и тоже находится в quiet-контексте: именно здесь
             # fairseq/rvc-python обычно печатают tensorboardX, CPU и is_half.
+            diagnostic_emit("RVC import", f"id={trace_id}; starting")
             with _quiet_rvc_console():
                 try:
                     from rvc_python import infer as rvc_infer
@@ -473,13 +605,23 @@ class RVCPostProcessor:
                         f"библиотека rvc-python или её зависимость недоступна: {e}. "
                         "Восстановите RVC в настройках окружения."
                     ) from e
-
+            diagnostic_emit(
+                "RVC import", f"id={trace_id}; module={getattr(rvc_infer, '__file__', None)!r}; ok"
+            )
+            diagnostic_emit(
+                "RVC assets", f"id={trace_id}; checking pinned auxiliary weights and initializing"
+            )
+            with _quiet_rvc_console():
                 rvc_engine = _create_verified_rvc_engine(rvc_infer, self.device)
+            diagnostic_emit("RVC assets", f"id={trace_id}; verified; loading model")
+            with _quiet_rvc_console():
                 rvc_engine.load_model(
                     model_path,
                     version="v2",
                     index_path=actual_index_path,
                 )
+            diagnostic_emit("RVC model", f"id={trace_id}; loaded; converting audio")
+            with _quiet_rvc_console():
                 rvc_engine.set_params(
                     f0up_key=int(pitch_shift),
                     f0method=method,

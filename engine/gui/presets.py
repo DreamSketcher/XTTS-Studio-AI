@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """engine/gui/presets.py — пресеты качества с RVC и ограниченным скроллом без overscroll."""
+
 import hashlib
 import os
 import tempfile
 import threading
+import uuid
 import tkinter as tk
 
 import customtkinter as ctk
@@ -15,6 +17,7 @@ except ImportError:
 
 from i18n import t
 from engine.paths import BASE_DIR
+from engine.diagnostics import emit as diagnostic_emit
 
 try:
     from engine.paths import ICON_PATH
@@ -836,8 +839,12 @@ def open_quality_settings(preset_name):
             "cache_path": cache_path,
         }, None
 
-    def _prepare_parameter_preview_source(reference_path, seconds=6.0):
+    def _prepare_parameter_preview_source(reference_path, seconds=6.0, trace_id=""):
         if sf is None:
+            diagnostic_emit(
+                "RVC preview audio metadata",
+                f"id={trace_id}; soundfile unavailable; using original",
+            )
             return reference_path, None
         temp_handle = tempfile.NamedTemporaryFile(
             prefix="xtts_rvc_parameter_source_",
@@ -848,6 +855,10 @@ def open_quality_settings(preset_name):
         temp_handle.close()
         try:
             with sf.SoundFile(reference_path, "r") as source:
+                diagnostic_emit(
+                    "RVC preview audio metadata",
+                    f"id={trace_id}; sample_rate={source.samplerate}; channels={source.channels}; frames={source.frames}; format={source.format}",
+                )
                 frame_count = min(
                     source.frames,
                     max(1, int(source.samplerate * float(seconds))),
@@ -867,7 +878,12 @@ def open_quality_settings(preset_name):
                     subtype="PCM_16",
                 )
             return temp_path, temp_path
-        except Exception:
+        except Exception as error:
+            diagnostic_emit(
+                "RVC preview audio preparation fallback",
+                f"id={trace_id}; using original reference",
+                error=error,
+            )
             try:
                 os.remove(temp_path)
             except Exception:
@@ -907,6 +923,7 @@ def open_quality_settings(preset_name):
                 on_state_change=on_state_change,
             )
         except Exception as error:
+            diagnostic_emit("RVC preview playback failed", f"path={path!r}", error=error)
             parameter_preview_state["playing"] = False
             parameter_preview_state["path"] = None
             _update_parameter_preview_button()
@@ -937,6 +954,11 @@ def open_quality_settings(preset_name):
         parameter_preview_state["loading"] = True
         parameter_preview_state["token"] += 1
         token = parameter_preview_state["token"]
+        trace_id = uuid.uuid4().hex[:12]
+        diagnostic_emit(
+            "RVC preview requested",
+            f"id={trace_id}; model={request['model_name']!r}; reference={request['reference_path']!r}",
+        )
         _update_parameter_preview_button()
         _safe_call(
             set_status,
@@ -950,50 +972,31 @@ def open_quality_settings(preset_name):
         )
 
         def worker():
-            source_path = request["reference_path"]
-            temp_source = None
-            part_path = request["cache_path"] + ".part.wav"
+            from engine.rvc_preview import render_parameter_preview
+
             ok = False
             error = None
             try:
-                source_path, temp_source = _prepare_parameter_preview_source(
-                    request["reference_path"]
-                )
-                try:
-                    if os.path.isfile(part_path):
-                        os.remove(part_path)
-                except Exception:
-                    pass
+                diagnostic_emit("RVC preview processor", f"id={trace_id}; initializing")
                 from engine.tts import get_rvc_processor
 
                 processor = get_rvc_processor()
-                processor.run_inference_via_lib(
-                    input_path=source_path,
-                    output_path=part_path,
-                    model_name=request["model_name"],
-                    index_rate=request["index_rate"],
-                    pitch_shift=request["pitch_shift"],
-                    f0_method=request["f0_method"],
-                )
-                if not os.path.isfile(part_path):
-                    raise RuntimeError("RVC preview output was not created")
-                os.replace(part_path, request["cache_path"])
-                rvc_catalog.prune_parameter_preview_cache(
-                    request["model_name"],
-                    keep=6,
+                diagnostic_emit("RVC preview processor", f"id={trace_id}; ready")
+                render_parameter_preview(
+                    request,
+                    processor,
+                    lambda path: _prepare_parameter_preview_source(path, trace_id=trace_id),
+                    rvc_catalog.prune_parameter_preview_cache,
+                    trace_id,
                 )
                 ok = True
             except Exception as exc:
                 error = str(exc)
-            finally:
-                for temporary_path in (temp_source, part_path):
-                    if not temporary_path:
-                        continue
-                    try:
-                        if os.path.isfile(temporary_path):
-                            os.remove(temporary_path)
-                    except Exception:
-                        pass
+                # The rendering helper reports conversion exceptions; this also
+                # covers a failure while obtaining the processor.
+                diagnostic_emit(
+                    "RVC preview worker failed", f"id={trace_id}; error={exc}", error=exc
+                )
             try:
                 win.after(
                     0,
@@ -1020,6 +1023,7 @@ def open_quality_settings(preset_name):
 
         request, reason = _build_parameter_preview_request()
         if request is None:
+            diagnostic_emit("RVC preview unavailable", f"reason={reason}")
             key = (
                 "status_rvc_parameter_preview_no_reference"
                 if reason == "reference"
@@ -1033,6 +1037,9 @@ def open_quality_settings(preset_name):
         except Exception:
             cached_ready = False
         if cached_ready:
+            diagnostic_emit(
+                "RVC preview cache hit", f"model={request['model_name']!r}; path={cache_path!r}"
+            )
             _play_parameter_preview(cache_path)
             return
         _start_parameter_preview_render(request)
