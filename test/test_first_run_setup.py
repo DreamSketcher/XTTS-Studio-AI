@@ -387,3 +387,38 @@ def test_rvc_install_does_not_start_if_request_cannot_be_cleared(tmp_path, monke
     with pytest.raises(SystemExit):
         guard()
     assert not calls
+
+
+@pytest.mark.parametrize(
+    "outcome,expected", [({"ok": True}, "isolated"), ({"ok": False}, "shared")]
+)
+def test_rvc_runtime_changes_only_after_success(tmp_path, monkeypatch, outcome, expected):
+    from engine import settings_store
+
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "existing").touch()
+    guard, _ = _startup_function(site, lambda *args, **kwargs: True, monkeypatch)
+    settings = {
+        "install_rvc_on_startup": True,
+        "install_rvc_mode": "isolated",
+        "rvc_runtime_mode": "shared",
+    }
+    saved = []
+
+    def save(value):
+        settings.clear()
+        settings.update(value)
+        saved.append(dict(value))
+        return True
+
+    monkeypatch.setattr(settings_store, "load_settings", lambda: dict(settings))
+    monkeypatch.setattr(settings_store, "save_settings", save)
+    calls = []
+    guard.__globals__["_show_startup_recovery_window"] = (
+        lambda *a, **kw: calls.append((a, kw)) or outcome
+    )
+    guard()
+    assert settings["rvc_runtime_mode"] == expected
+    assert calls[0][1]["rvc_mode"] == "isolated"
+    assert saved[0]["rvc_runtime_mode"] == "shared"
