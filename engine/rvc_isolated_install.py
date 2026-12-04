@@ -57,7 +57,7 @@ def _seed(stage, variant):
         print(line, flush=True)
 
     def pip(args):
-        rc, _ = rvc_setup._run_pip_capture(
+        rc, output = rvc_setup._run_pip_capture(
             [sys.executable, "-m", "pip", "install", *args, "--target", str(stage), "--upgrade"],
             env,
             emit,
@@ -108,7 +108,15 @@ try:
 except Exception as e:
  print('RVC_ISOLATED_FAIL='+str(e)); sys.exit(1)
 """
-    cmd = [sys.executable, "-I", "-S", "-u", "-c", probe, str(site)]
+    cmd = [
+        sys.executable,
+        "-I",
+        "-S",
+        "-u",
+        "-c",
+        rvc_environment.ISOLATION_BOOTSTRAP + probe,
+        str(site),
+    ]
     if cancel_event:
         lines = []
         try:
