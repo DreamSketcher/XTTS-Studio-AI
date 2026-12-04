@@ -92,6 +92,12 @@ def _seed(stage, variant):
     pip(
         [
             *(frozen[name] for name in _SEED_PACKAGES),
+            # fairseq wheel is deliberately installed with --no-deps by the
+            # shared safe installer; supply its runtime dependencies here.
+            "bitarray",
+            "regex",
+            "sacrebleu",
+            "tqdm",
             "--constraint",
             str(constraints),
         ]
