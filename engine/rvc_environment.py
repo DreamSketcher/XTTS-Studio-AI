@@ -44,3 +44,20 @@ def worker_env():
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
     return env
+
+
+def update_selected_diagnostic(results):
+    """Do not report the unrelated shared RVC status when isolation is selected."""
+    if mode() != "isolated" or not isinstance(results, dict) or "error" in results:
+        return results
+    from engine.rvc_isolated_install import isolated_status
+
+    result = dict(results)
+    if not (RVC_SITE / "rvc_python" / "infer.py").is_file():
+        result["rvc_python"] = "No module named rvc_python (отдельное окружение)"
+    else:
+        status = isolated_status()
+        result["rvc_python"] = (
+            True if status.get("installed") else (status.get("error") or "RVC недоступен")
+        )
+    return result

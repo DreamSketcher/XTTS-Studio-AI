@@ -150,3 +150,27 @@ def test_choose_runtime_cancel_and_schedule_without_changing_active_mode(monkeyp
     monkeypatch.setattr(prompt.messagebox, "askyesnocancel", lambda *a, **k: False)
     assert prompt.request_rvc_install_restart(object())
     assert saved[-1]["install_rvc_mode"] == "shared"
+
+
+def test_selected_isolated_mode_controls_displayed_diagnostics(tmp_path, monkeypatch):
+    monkeypatch.setattr(environment, "RVC_SITE", tmp_path)
+    monkeypatch.setattr(environment, "mode", lambda: "isolated")
+    original = {"torch": True, "rvc_python": True}
+    result = environment.update_selected_diagnostic(original)
+    assert result["rvc_python"] is not True
+    assert original["rvc_python"] is True
+    (tmp_path / "rvc_python").mkdir()
+    (tmp_path / "rvc_python" / "infer.py").touch()
+    monkeypatch.setattr(rvc_isolated_install, "isolated_status", lambda: {"installed": True})
+    assert (
+        environment.update_selected_diagnostic({"rvc_python": "shared missing"})["rvc_python"]
+        is True
+    )
+    monkeypatch.setattr(
+        rvc_isolated_install,
+        "isolated_status",
+        lambda: {"installed": False, "error": "broken stack"},
+    )
+    assert (
+        environment.update_selected_diagnostic({"rvc_python": True})["rvc_python"] == "broken stack"
+    )

@@ -677,6 +677,19 @@ class EnvSettingsWindow(ctk.CTkToplevel):
 
             request_rvc_install_restart(self)
 
+        from engine.rvc_environment import mode as rvc_mode
+
+        ctk.CTkLabel(
+            sec_deps,
+            text=t(
+                "rvc_mode_current_isolated"
+                if rvc_mode() == "isolated"
+                else "rvc_mode_current_shared"
+            ),
+            text_color=text_dim,
+            anchor="w",
+        ).pack(anchor="w", fill="x", padx=15, pady=(2, 0))
+
         ctk.CTkButton(
             sec_deps,
             text=t("rvc_mode_settings_button"),
@@ -942,6 +955,9 @@ class EnvSettingsWindow(ctk.CTkToplevel):
 
             def _thread():
                 results = env_setup.run_full_diagnostics(force_refresh=force_refresh)
+                from engine.rvc_environment import update_selected_diagnostic
+
+                results = update_selected_diagnostic(results)
 
                 def _ui_update():
                     try:

@@ -1516,6 +1516,20 @@ def _run_error_recovery(progress_cb=None) -> list:
         # на старте, ДО импорта тяжёлых модулей, поэтому блокировок .pyd
         # со стороны работающего приложения не возникает.
         if key == "rvc_python":
+            from engine.rvc_environment import mode as rvc_runtime_mode
+
+            if rvc_runtime_mode() == "isolated":
+                from engine.rvc_isolated_install import isolated_status
+
+                status = isolated_status()
+                if status.get("installed"):
+                    emit("✅ Отдельное окружение RVC уже исправно; общее окружение не изменяется.")
+                    resolved_ids.update(id(f) for f in files)
+                else:
+                    emit(
+                        "⚠️ Для восстановления отдельного RVC используйте настройки окружения; общий стек XTTS не изменён."
+                    )
+                continue
             # ВАЛИДАЦИЯ: rvc уже импортируется — не трогаем (устаревшая запись).
             if live is not None and live.get("rvc_python") is True:
                 emit(
