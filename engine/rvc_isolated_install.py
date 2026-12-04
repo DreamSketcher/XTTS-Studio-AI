@@ -94,6 +94,7 @@ def _seed(stage, variant):
             # fairseq wheel is deliberately installed with --no-deps by the
             # shared safe installer; supply its runtime dependencies here.
             "bitarray",
+            "resampy",
             "regex",
             "sacrebleu",
             "tqdm",
