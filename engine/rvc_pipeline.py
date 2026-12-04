@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import threading
+import tempfile
 from typing import Optional, Dict, Any
 
 from engine.diagnostics import emit as diagnostic_emit, enabled as diagnostics_enabled
@@ -270,6 +271,15 @@ def validate_rvc_runtime(params) -> None:
     """Cheap module-presence check; actual inference still verifies all imports."""
     if not (params or {}).get("rvc_enable", False):
         return
+    from engine import rvc_environment
+
+    if rvc_environment.mode() == "isolated" and not rvc_environment.is_worker():
+        target = rvc_environment.RVC_SITE / "rvc_python" / "infer.py"
+        if not target.is_file():
+            raise RVCDependencyError(
+                "Отдельное окружение RVC не установлено. Выберите установку в настройках окружения."
+            )
+        return
     try:
         spec = importlib.util.find_spec("rvc_python")
     except (ImportError, ValueError, AttributeError) as exc:
@@ -306,20 +316,31 @@ def _create_verified_rvc_engine(infer_module, device):
     """
     from engine import rvc_assets
 
+    from engine import rvc_environment
+
     directory = rvc_assets.package_dir().resolve()
+    package = directory
+    if rvc_environment.is_worker():
+        package = (rvc_environment.RVC_SITE / "rvc_python").resolve()
+        if os.path.realpath(infer_module.__file__) != str(package / "infer.py"):
+            raise RuntimeError("RVC загружен вне отдельного окружения")
     if not hasattr(infer_module, "download_rvc_models"):
         raise RuntimeError("Несовместимая версия rvc-python: отсутствует проверяемый загрузчик")
     with _RVC_CONSTRUCTION_LOCK:
         original = infer_module.download_rvc_models
 
         def verify_only(requested):
-            if os.path.realpath(requested) != str(directory):
+            if os.path.realpath(requested) != str(package):
                 raise RuntimeError("Каталог вспомогательных файлов RVC неожиданно изменился")
             rvc_assets.require_assets(directory)
 
         infer_module.download_rvc_models = verify_only
         try:
-            return infer_module.RVCInference(device=device)
+            engine = infer_module.RVCInference(device=device)
+            if rvc_environment.is_worker():
+                engine.lib_dir = str(directory)
+                engine.vc.lib_dir = str(directory)
+            return engine
         finally:
             infer_module.download_rvc_models = original
 
@@ -390,6 +411,58 @@ class RVCPostProcessor:
         _validate_rvc_checkpoint(model_path)
 
         try:
+            from engine import rvc_environment
+
+            if rvc_environment.mode() == "isolated" and not rvc_environment.is_worker():
+                output_abs = os.path.abspath(output_path)
+                fd, temporary = tempfile.mkstemp(
+                    prefix=".rvc-convert-", suffix=".wav", dir=os.path.dirname(output_abs)
+                )
+                os.close(fd)
+                os.unlink(temporary)
+                try:
+                    cmd = rvc_environment.worker_command() + [
+                        "--models-dir",
+                        os.path.abspath(self.models_dir),
+                        "--model",
+                        model_name,
+                        "--input",
+                        os.path.abspath(input_path),
+                        "--output",
+                        temporary,
+                        "--device",
+                        self.device,
+                        "--pitch",
+                        str(int(pitch_shift)),
+                        "--method",
+                        method,
+                        "--index-rate",
+                        str(float(index_rate)),
+                    ]
+                    result = subprocess.run(
+                        cmd,
+                        cwd=rvc_environment.BASE_DIR,
+                        env=rvc_environment.worker_env(),
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=1800,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    if result.returncode:
+                        raise RVCPipelineError(
+                            "Отдельный RVC завершился с ошибкой: "
+                            + _compact_cli_error(result.stdout, result.stderr)
+                        )
+                    if not os.path.isfile(temporary) or os.path.getsize(temporary) == 0:
+                        raise RVCPipelineError("Отдельный RVC не создал выходной WAV")
+                    os.replace(temporary, output_abs)
+                finally:
+                    if os.path.exists(temporary):
+                        os.remove(temporary)
+                print(f"[RVC] Конвертация завершена: {os.path.basename(output_path)}")
+                return output_path
             # Импорт ленивый и тоже находится в quiet-контексте: именно здесь
             # fairseq/rvc-python обычно печатают tensorboardX, CPU и is_half.
             with _quiet_rvc_console():

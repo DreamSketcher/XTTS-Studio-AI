@@ -169,6 +169,10 @@ try:
     with installation("startup recovery"):
         if EnvironmentTransaction(SITE_PACKAGES).recover():
             print("[Environment] Восстановлена незавершённая установка.")
+        from engine.rvc_environment import RVC_SITE
+
+        if EnvironmentTransaction(RVC_SITE).recover():
+            print("[Environment] Восстановлена незавершённая установка отдельного RVC.")
         ffmpeg_bin = os.path.join(BASE_DIR, "ffmpeg", "bin")
         if EnvironmentTransaction(ffmpeg_bin).recover():
             print("[Environment] Восстановлена незавершённая установка FFmpeg.")
@@ -246,6 +250,7 @@ def _show_startup_recovery_window(
     ffmpeg_install=False,
     rvc_install=False,
     rvc_repair=False,
+    rvc_mode="shared",
 ):
     return _with_tk_cleanup(
         _show_startup_recovery_window_impl,
@@ -254,6 +259,7 @@ def _show_startup_recovery_window(
         ffmpeg_install,
         rvc_install,
         rvc_repair,
+        rvc_mode,
     )
 
 
@@ -419,6 +425,7 @@ def _show_startup_recovery_window_impl(
     ffmpeg_install=False,
     rvc_install=False,
     rvc_repair=False,
+    rvc_mode="shared",
 ):
     """
     Отображает легковесное Tkinter окно автоматического восстановления
@@ -686,7 +693,10 @@ def _show_startup_recovery_window_impl(
                 return
 
             if rvc_install:
-                from engine.env_core.rvc_setup import install_rvc
+                if rvc_mode == "isolated":
+                    from engine.rvc_isolated_install import install_isolated as install_rvc
+                else:
+                    from engine.env_core.rvc_setup import install_rvc
 
                 try:
                     install_rvc(
@@ -986,14 +996,26 @@ def _ensure_dependencies_before_startup():
         if st.get("install_rvc_on_startup") is True:
             st["install_rvc_on_startup"] = False
             rvc_repair = st.pop("repair_rvc_on_startup", False) is True
+            rvc_mode = st.pop("install_rvc_mode", "shared")
+            if rvc_mode not in ("shared", "isolated"):
+                _startup_dependency_failure("Неизвестный режим окружения RVC.")
             if not save_settings(st):
                 _startup_dependency_failure("Не удалось сохранить состояние установки RVC.")
-            if rvc_repair:
+            if rvc_mode == "isolated":
+                rvc_result = _show_startup_recovery_window(
+                    ["rvc-python"], rvc_install=True, rvc_repair=rvc_repair, rvc_mode="isolated"
+                )
+            elif rvc_repair:
                 rvc_result = _show_startup_recovery_window(
                     ["rvc-python"], rvc_install=True, rvc_repair=True
                 )
             else:
                 rvc_result = _show_startup_recovery_window(["rvc-python"], rvc_install=True)
+            if isinstance(rvc_result, dict) and rvc_result.get("ok"):
+                settings = load_settings()
+                settings["rvc_runtime_mode"] = rvc_mode
+                if not save_settings(settings):
+                    _startup_dependency_failure("Не удалось сохранить выбранное окружение RVC.")
             if isinstance(rvc_result, dict) and rvc_result.get("unsafe"):
                 _startup_dependency_failure(
                     "Процессы установки RVC не остановились. Закройте их вручную до перезапуска; файлы восстановления сохранены."

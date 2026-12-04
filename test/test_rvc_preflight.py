@@ -165,13 +165,17 @@ def test_restart_install_is_scheduled_only_if_settings_save_succeeds(monkeypatch
     monkeypatch.setattr(rvc_install_prompt, "save_settings", save)
     monkeypatch.setattr(rvc_install_prompt.messagebox, "showerror", error)
     monkeypatch.setattr(engine.updater, "restart", restart)
-    assert not rvc_install_prompt.request_rvc_install_restart(object())
+    assert not rvc_install_prompt.request_rvc_install_restart(object(), runtime_mode="shared")
     restart.assert_not_called()
     error.assert_called_once()
     save.return_value = True
-    assert rvc_install_prompt.request_rvc_install_restart(object())
+    assert rvc_install_prompt.request_rvc_install_restart(object(), runtime_mode="shared")
     restart.assert_called_once()
-    assert save.call_args.args[0] == {"other": 12, "install_rvc_on_startup": True}
+    assert save.call_args.args[0] == {
+        "other": 12,
+        "install_rvc_on_startup": True,
+        "install_rvc_mode": "shared",
+    }
 
 
 def test_tts_rejects_unverified_rvc_assets_before_loading_xtts(tmp_path):
@@ -226,7 +230,9 @@ def test_explicit_rvc_repair_is_scheduled_and_cleared_on_restart_failure(monkeyp
         engine.updater, "restart", lambda: (_ for _ in ()).throw(RuntimeError("failed"))
     )
     monkeypatch.setattr(rvc_install_prompt.messagebox, "showerror", lambda *args, **kwargs: None)
-    assert not rvc_install_prompt.request_rvc_install_restart(object(), force_repair=True)
+    assert not rvc_install_prompt.request_rvc_install_restart(
+        object(), force_repair=True, runtime_mode="isolated"
+    )
     assert saved[0]["repair_rvc_on_startup"] is True
     assert "repair_rvc_on_startup" not in saved[-1]
     assert not saved[-1]["install_rvc_on_startup"]

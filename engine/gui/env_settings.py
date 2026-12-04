@@ -672,6 +672,20 @@ class EnvSettingsWindow(ctk.CTkToplevel):
         )
         self.lbl_deps_status.pack(anchor="w", fill="x", padx=15, pady=2)
 
+        def configure_rvc_runtime():
+            from engine.gui.rvc_install_prompt import request_rvc_install_restart
+
+            request_rvc_install_restart(self)
+
+        ctk.CTkButton(
+            sec_deps,
+            text=t("rvc_mode_settings_button"),
+            command=configure_rvc_runtime,
+            fg_color=bg_hover,
+            hover_color=bg_card,
+            text_color=text_main,
+        ).pack(anchor="w", fill="x", padx=15, pady=(5, 10))
+
         # Списки соответствий для красивого вывода и targeted pip install
         self.dependency_names = {
             "numpy": "NumPy (вычисления)",
@@ -712,12 +726,9 @@ class EnvSettingsWindow(ctk.CTkToplevel):
 
         def start_targeted_install(pkg_key, pip_spec):
             if pkg_key == "rvc_python":
-                if mb.askyesno(
-                    t("dlg_rvc_runtime_title"), t("dlg_rvc_runtime_repair"), parent=self
-                ):
-                    from engine.gui.rvc_install_prompt import request_rvc_install_restart
+                from engine.gui.rvc_install_prompt import request_rvc_install_restart
 
-                    request_rvc_install_restart(self, force_repair=True)
+                request_rvc_install_restart(self, force_repair=True)
                 return
             confirmed = mb.askyesno(
                 t("update_title"),

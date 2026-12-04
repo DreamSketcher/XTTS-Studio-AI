@@ -123,7 +123,7 @@ class EnvironmentTransaction:
         self.data = None
         return True
 
-    def prepare(self, cancel_cb=None):
+    def prepare(self, cancel_cb=None, *, copy_existing=True):
         def check_cancel():
             if cancel_cb and cancel_cb():
                 raise RuntimeError("Установка отменена при копировании окружения")
@@ -136,7 +136,7 @@ class EnvironmentTransaction:
             raise RuntimeError("site-packages должен быть обычным каталогом, не ссылкой")
         # Never let pip follow a symlink/junction in the staged copy into the
         # original or an external directory.
-        if self.site.exists():
+        if self.site.exists() and copy_existing:
             for root, dirs, files in os.walk(self.site, followlinks=False):
                 check_cancel()
                 for name in dirs + files:
@@ -154,7 +154,7 @@ class EnvironmentTransaction:
         }
         self._write()
         stage = self.parent / self.data["stage"]
-        if self.data["had_site"]:
+        if self.data["had_site"] and copy_existing:
             if cancel_cb is None:
                 shutil.copytree(self.site, stage, symlinks=False)
             else:

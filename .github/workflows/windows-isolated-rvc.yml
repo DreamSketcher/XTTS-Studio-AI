@@ -1,0 +1,34 @@
+name: Windows isolated RVC installation
+on:
+  push:
+    paths:
+      - 'engine/rvc_environment.py'
+      - 'engine/rvc_isolated_install.py'
+      - 'engine/rvc_worker.py'
+      - 'engine/rvc_pipeline.py'
+      - 'engine/rvc_assets.py'
+      - 'tools/ci_rvc_isolated_windows.py'
+      - '.github/workflows/windows-isolated-rvc.yml'
+  workflow_dispatch:
+jobs:
+  isolated-rvc:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install isolated RVC and perform CPU conversion
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Get-Location).Path
+          python tools/ci_rvc_isolated_windows.py *> isolated-output.txt
+          $code = $LASTEXITCODE
+          $output = Get-Content isolated-output.txt -Tail 18 | Out-String
+          Write-Host $output
+          if ($code -ne 0) {
+            $encoded = $output.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$encoded"
+            exit $code
+          }

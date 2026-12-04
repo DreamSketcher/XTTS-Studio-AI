@@ -28,6 +28,10 @@ TOTAL = sum(size for _, size, _ in FILES)
 
 
 def package_dir():
+    from engine import rvc_environment
+
+    if rvc_environment.is_worker() or rvc_environment.mode() == "isolated":
+        return rvc_environment.RVC_ASSETS
     spec = importlib.util.find_spec("rvc_python")
     if spec is None or not spec.submodule_search_locations:
         raise RuntimeError("Библиотека rvc-python не установлена")

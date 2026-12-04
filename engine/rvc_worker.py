@@ -1,0 +1,40 @@
+"""Run one RVC conversion in the isolated dependency stack (not a sandbox)."""
+
+import argparse
+import traceback
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for name in (
+        "models-dir",
+        "model",
+        "input",
+        "output",
+        "device",
+        "pitch",
+        "method",
+        "index-rate",
+    ):
+        parser.add_argument("--" + name, required=True)
+    args = parser.parse_args()
+    from engine.rvc_pipeline import RVCPostProcessor
+
+    processor = RVCPostProcessor(models_dir=args.models_dir, device=args.device)
+    processor.run_inference_via_lib(
+        args.input,
+        args.output,
+        args.model,
+        pitch_shift=int(args.pitch),
+        f0_method=args.method,
+        index_rate=float(args.index_rate),
+    )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        traceback.print_exc()
+        sys.exit(1)

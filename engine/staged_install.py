@@ -3,7 +3,9 @@
 from engine.install_transaction import EnvironmentTransaction
 
 
-def staged_install(site_packages, build, verify, progress_cb=None, cancel_cb=None):
+def staged_install(
+    site_packages, build, verify, progress_cb=None, cancel_cb=None, *, copy_existing=True
+):
     """Caller holds the environment lock; build and both probes must raise on failure."""
 
     def check_cancel():
@@ -14,9 +16,16 @@ def staged_install(site_packages, build, verify, progress_cb=None, cancel_cb=Non
     tx.recover()
     try:
         if progress_cb:
-            progress_cb("Создаю копию окружения для безопасной установки...")
+            progress_cb(
+                "Создаю копию окружения для безопасной установки..."
+                if copy_existing
+                else "Подготавливаю отдельное окружение RVC без копирования основного..."
+            )
         check_cancel()
-        stage = tx.prepare(cancel_cb=cancel_cb) if cancel_cb else tx.prepare()
+        if not copy_existing:
+            stage = tx.prepare(cancel_cb=cancel_cb, copy_existing=False)
+        else:
+            stage = tx.prepare(cancel_cb=cancel_cb) if cancel_cb else tx.prepare()
         check_cancel()
         result = build(stage)
         check_cancel()
