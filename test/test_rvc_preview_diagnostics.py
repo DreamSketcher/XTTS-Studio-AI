@@ -80,7 +80,7 @@ def test_isolated_worker_progress_is_streamed_and_error_tail_retained(tmp_path, 
     script = "import sys; print('[Диагностика 01:02:03] RVC model: loaded',flush=True); print('detail from traceback', file=sys.stderr); sys.exit(2)"
     result = rvc_pipeline._run_traced_rvc_worker(
         [sys.executable, "-u", "-c", script],
-        env=os.environ.copy(),
+        env=dict(os.environ, PYTHONIOENCODING="utf-8"),
         cwd=str(tmp_path),
         trace_id="req",
         timeout=10,
