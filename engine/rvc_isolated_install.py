@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from engine import rvc_environment
-from engine.cancellable_process import run_cancellable
+from engine.cancellable_process import ProcessTreeStopError, run_cancellable
 from engine.install_lock import installation
 from engine.install_transaction import EnvironmentTransaction
 from engine.staged_install import staged_install
@@ -144,7 +144,7 @@ except Exception as e:
                 cancel_event=cancel_event,
                 progress_cb=lines.append,
             )
-        except InterruptedError:
+        except (InterruptedError, ProcessTreeStopError):
             raise
         except Exception as exc:
             return {"installed": False, "error": str(exc)}
@@ -212,8 +212,6 @@ def install_isolated(progress_cb=None, *, cancel_event=None, force_repair=False,
                 copy_existing=False,
             )
         except Exception as exc:
-            from engine.cancellable_process import ProcessTreeStopError
-
             if (
                 cancel_event
                 and cancel_event.is_set()

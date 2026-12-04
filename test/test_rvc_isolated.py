@@ -201,3 +201,15 @@ def test_seed_pins_torch_numpy_and_prevents_unneeded_torch_reinstall(tmp_path, m
     assert "torch==2.2.2" in calls[0]
     assert "--extra-index-url" not in calls[1]
     assert "--constraint" in calls[1]
+
+
+def test_probe_preserves_stage_if_process_tree_cannot_be_stopped(tmp_path, monkeypatch):
+    from engine.cancellable_process import ProcessTreeStopError
+    import threading
+
+    def unsafe(*args, **kwargs):
+        raise ProcessTreeStopError("child still running")
+
+    monkeypatch.setattr(rvc_isolated_install, "run_cancellable", unsafe)
+    with pytest.raises(ProcessTreeStopError, match="child still running"):
+        rvc_isolated_install.isolated_status(tmp_path, cancel_event=threading.Event())
