@@ -94,8 +94,6 @@ def _seed(stage, variant):
             *(frozen[name] for name in _SEED_PACKAGES),
             "--constraint",
             str(constraints),
-            "--extra-index-url",
-            _TORCH_INDEX_URLS[variant],
         ]
     )
     rvc_setup._install_rvc(emit, str(stage))

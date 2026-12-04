@@ -174,3 +174,26 @@ def test_selected_isolated_mode_controls_displayed_diagnostics(tmp_path, monkeyp
     assert (
         environment.update_selected_diagnostic({"rvc_python": True})["rvc_python"] == "broken stack"
     )
+
+
+def test_seed_pins_torch_numpy_and_prevents_unneeded_torch_reinstall(tmp_path, monkeypatch):
+    from engine.env_core import rvc_setup
+    from engine.env_core import diagnostics
+
+    calls = []
+    frozen = {name: f"{name}==1.0" for name in rvc_isolated_install._SEED_PACKAGES}
+    frozen["numpy"] = "numpy==1.26.4"
+    monkeypatch.setattr(diagnostics, "parse_requirements_txt", lambda: frozen)
+    monkeypatch.setattr(rvc_setup, "PORTABLE_TEMP_DIR", str(tmp_path / "temp"))
+    monkeypatch.setattr(
+        rvc_setup, "_build_rvc_constraints", lambda frozen, stage: ["numpy==1.26.4", "torch==2.2.2"]
+    )
+    monkeypatch.setattr(rvc_setup, "_install_rvc", lambda *_: None)
+    monkeypatch.setattr(
+        rvc_setup, "_run_pip_capture", lambda cmd, *args: calls.append(cmd) or (0, "")
+    )
+    rvc_isolated_install._seed(str(tmp_path / "stage"), "cpu")
+    assert "numpy==1.26.4" in calls[0]
+    assert "torch==2.2.2" in calls[0]
+    assert "--extra-index-url" not in calls[1]
+    assert "--constraint" in calls[1]
