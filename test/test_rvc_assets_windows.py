@@ -29,6 +29,8 @@ def test_rvc_dialog_checks_downloads_and_cancels_without_deadlock():
 
 def child():
     import faulthandler
+    import hashlib
+    import tempfile
     import threading
     import time
     import tkinter as tk
@@ -37,6 +39,57 @@ def child():
     faulthandler.dump_traceback_later(10, repeat=True)
     root = tk.Tk()
     root.withdraw()
+    # Valid pinned files are fully hashed, but never display a window or
+    # repeat a consent prompt, including after a new check on later requests.
+    with tempfile.TemporaryDirectory() as temp:
+        directory = Path(temp)
+        folder = directory / "base_model"
+        folder.mkdir()
+        payload = b"verified weights"
+        path = folder / "test.pt"
+        path.write_bytes(payload)
+        original_files, original_total = gui.rvc_assets.FILES, gui.rvc_assets.TOTAL
+        original_missing = gui.rvc_assets.missing_files
+        original_reuse = gui.rvc_assets.reuse_shared_assets
+        gui.rvc_assets.FILES = (("test.pt", len(payload), hashlib.sha256(payload).hexdigest()),)
+        gui.rvc_assets.TOTAL = len(payload)
+        gui.rvc_assets.package_dir = lambda: directory
+        gui.rvc_assets.reuse_shared_assets = lambda *args: None
+        calls = []
+        gui.messagebox.askyesno = lambda *a, **k: calls.append("consent") or False
+        gui.messagebox.showerror = lambda *a, **k: calls.append("error")
+        original_valid = gui.rvc_assets._valid
+        checksums = []
+
+        def counting_valid(*args, **kwargs):
+            checksums.append(1)
+            time.sleep(0.1)
+            return original_valid(*args, **kwargs)
+
+        gui.rvc_assets._valid = counting_valid
+        for _ in range(2):
+            visibility = []
+            reentrant = []
+
+            def inspect_check():
+                tops = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+                assert len(tops) == 1
+                visibility.append(tops[0].state())
+                reentrant.append(gui.ensure_rvc_assets(root))
+
+            root.after(30, inspect_check)
+            assert gui.ensure_rvc_assets(root) is True
+            assert visibility == ["withdrawn"] and reentrant == [False]
+        assert len(checksums) == 2 and not calls
+        # Same-size corruption cannot bypass SHA-256 or trigger a silent download.
+        path.write_bytes(b"x" * len(payload))
+        assert gui.ensure_rvc_assets(root) is False
+        assert calls == ["consent"]
+        gui.rvc_assets._valid = original_valid
+        gui.rvc_assets.FILES, gui.rvc_assets.TOTAL = original_files, original_total
+        gui.rvc_assets.missing_files = original_missing
+        gui.rvc_assets.reuse_shared_assets = original_reuse
+
     gui.rvc_assets.package_dir = lambda: Path(".")
     checks = []
     gui.messagebox.askyesno = lambda *a, **k: checks.append("consent") or True

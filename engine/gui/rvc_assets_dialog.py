@@ -43,18 +43,40 @@ def _worker(events, control, directory, operation, trace_id=""):
         events.put(("done", (operation, None, exc)))
 
 
+_preflight_lock = threading.Lock()
+
+
 def ensure_rvc_assets(parent, *, trace_id=""):
+    # wait_window runs a nested Tk event loop. Guard against a second click
+    # starting another generation while the silent verification is in flight.
+    if not _preflight_lock.acquire(blocking=False):
+        diagnostic_emit("RVC assets preflight already running", f"id={trace_id}")
+        return False
+    try:
+        return _ensure_rvc_assets(parent, trace_id=trace_id)
+    finally:
+        _preflight_lock.release()
+
+
+def _ensure_rvc_assets(parent, *, trace_id=""):
     try:
         directory = rvc_assets.package_dir()
     except Exception as error:
         messagebox.showerror(t("rvc_assets_title"), str(error), parent=parent)
         return False
+    # Verify in a worker without showing a modal window on every generation.
+    # Only show the dialog if the files need consented repair/download.
     win = tk.Toplevel(parent)
+    win.withdraw()
     win.title(t("rvc_assets_title"))
     win.geometry("620x220")
     win.transient(parent)
-    previous_grab = win.grab_current()
-    win.grab_set()
+    previous_grab = None
+    try:
+        old_cursor = parent.cget("cursor")
+        parent.configure(cursor="watch")
+    except (tk.TclError, AttributeError, KeyError, ValueError):
+        old_cursor = None
     tk.Label(win, text=t("rvc_assets_title"), font=("Segoe UI", 13, "bold")).pack(pady=(16, 8))
     label = tk.Label(win, text=t("rvc_assets_check"), wraplength=580)
     label.pack(padx=15, fill="x")
@@ -90,6 +112,12 @@ def ensure_rvc_assets(parent, *, trace_id=""):
     cancel_button = tk.Button(buttons, text=t("engine_dl_cancel"), command=cancel)
     cancel_button.pack(side="left", padx=6)
     win.protocol("WM_DELETE_WINDOW", cancel)
+
+    def on_destroy(event):
+        if event.widget is win:
+            control.cancel()
+
+    win.bind("<Destroy>", on_destroy, add="+")
 
     def launch(operation):
         state["done"] = None
@@ -144,9 +172,13 @@ def ensure_rvc_assets(parent, *, trace_id=""):
             if state["cancel"]:
                 close()
             elif error:
-                messagebox.showerror(t("rvc_assets_title"), str(error), parent=win)
+                messagebox.showerror(t("rvc_assets_title"), str(error), parent=parent)
                 close()
             elif operation == "check" and result:
+                nonlocal previous_grab
+                previous_grab = win.grab_current()
+                win.deiconify()
+                win.grab_set()
                 consent = messagebox.askyesno(
                     t("rvc_assets_title"), t("rvc_assets_consent", ", ".join(result)), parent=win
                 )
@@ -166,5 +198,11 @@ def ensure_rvc_assets(parent, *, trace_id=""):
 
     launch("check")
     win.after(30, poll)
-    parent.wait_window(win)
+    try:
+        parent.wait_window(win)
+    finally:
+        control.cancel()
+        if old_cursor is not None:
+            with contextlib.suppress(tk.TclError):
+                parent.configure(cursor=old_cursor)
     return state["result"]
