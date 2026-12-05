@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import math
 import queue
 import os
 import subprocess
@@ -403,6 +404,21 @@ def _run_traced_rvc_worker(cmd, *, env, cwd, trace_id, timeout=1800):
     return subprocess.CompletedProcess(cmd, proc.returncode, tails["stdout"], tails["stderr"])
 
 
+def validate_rvc_advanced(protect=0.33, rms_mix_rate=0.25, filter_radius=3):
+    """Validate RVC knobs consistently in the UI process and worker."""
+    try:
+        protect, rms_mix_rate, radius = float(protect), float(rms_mix_rate), float(filter_radius)
+    except (TypeError, ValueError) as exc:
+        raise RVCPipelineError("Некорректные дополнительные параметры RVC") from exc
+    if not (math.isfinite(protect) and 0 <= protect <= 0.5):
+        raise RVCPipelineError("RVC protect должен быть от 0 до 0.5")
+    if not (math.isfinite(rms_mix_rate) and 0 <= rms_mix_rate <= 1):
+        raise RVCPipelineError("RVC rms_mix_rate должен быть от 0 до 1")
+    if not (math.isfinite(radius) and radius.is_integer() and 0 <= radius <= 7):
+        raise RVCPipelineError("RVC filter_radius должен быть целым числом от 0 до 7")
+    return protect, rms_mix_rate, int(radius)
+
+
 class RVCPostProcessor:
     """
     Retrieval-based Voice Conversion (RVC) post-processor for XTTS Studio.
@@ -442,6 +458,9 @@ class RVCPostProcessor:
         f0_method: str = "rmvpe",
         *,
         trace_id: str = "",
+        protect: float = 0.33,
+        rms_mix_rate: float = 0.25,
+        filter_radius: int = 3,
     ) -> str:
         from engine import rvc_environment
 
@@ -459,6 +478,13 @@ class RVCPostProcessor:
                 f"pitch={pitch_shift}; index_rate={index_rate}",
             )
         try:
+            protect, rms_mix_rate, filter_radius = validate_rvc_advanced(
+                protect, rms_mix_rate, filter_radius
+            )
+            diagnostic_emit(
+                "RVC advanced parameters",
+                f"id={trace_id}; protect={protect}; rms_mix_rate={rms_mix_rate}; filter_radius={filter_radius}",
+            )
             result = self._run_inference_via_lib(
                 input_path,
                 output_path,
@@ -468,6 +494,9 @@ class RVCPostProcessor:
                 f0_method,
                 trace_id=trace_id,
                 tracing=tracing,
+                protect=protect,
+                rms_mix_rate=rms_mix_rate,
+                filter_radius=filter_radius,
             )
         except Exception as error:
             diagnostic_emit(
@@ -493,6 +522,9 @@ class RVCPostProcessor:
         *,
         trace_id,
         tracing,
+        protect,
+        rms_mix_rate,
+        filter_radius,
     ) -> str:
         """
         Runs RVC voice conversion using rvc-python while keeping the console clean.
@@ -554,6 +586,12 @@ class RVCPostProcessor:
                         method,
                         "--index-rate",
                         str(float(index_rate)),
+                        "--protect",
+                        str(protect),
+                        "--rms-mix-rate",
+                        str(rms_mix_rate),
+                        "--filter-radius",
+                        str(filter_radius),
                     ]
                     env = rvc_environment.worker_env()
                     if tracing:
@@ -626,10 +664,10 @@ class RVCPostProcessor:
                     f0up_key=int(pitch_shift),
                     f0method=method,
                     index_rate=float(index_rate),
-                    filter_radius=3,
+                    filter_radius=filter_radius,
                     resample_sr=0,
-                    rms_mix_rate=0.25,
-                    protect=0.33,
+                    rms_mix_rate=rms_mix_rate,
+                    protect=protect,
                 )
                 rvc_engine.infer_file(input_path, output_path)
 

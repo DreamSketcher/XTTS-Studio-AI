@@ -108,6 +108,9 @@ def build_quality_params():
             "rvc_index_rate": tk.DoubleVar(value=0.75),
             "rvc_pitch_shift": tk.IntVar(value=0),
             "rvc_f0_method": tk.StringVar(value="rmvpe"),
+            "rvc_protect": tk.DoubleVar(value=0.33),
+            "rvc_rms_mix_rate": tk.DoubleVar(value=0.25),
+            "rvc_filter_radius": tk.IntVar(value=3),
         },
         "Нарратив": {
             "qc_enabled": tk.BooleanVar(value=True),
@@ -129,6 +132,9 @@ def build_quality_params():
             "rvc_index_rate": tk.DoubleVar(value=0.85),
             "rvc_pitch_shift": tk.IntVar(value=0),
             "rvc_f0_method": tk.StringVar(value="rmvpe"),
+            "rvc_protect": tk.DoubleVar(value=0.33),
+            "rvc_rms_mix_rate": tk.DoubleVar(value=0.25),
+            "rvc_filter_radius": tk.IntVar(value=3),
         },
         "Динамика": {
             "qc_enabled": tk.BooleanVar(value=True),
@@ -150,6 +156,9 @@ def build_quality_params():
             "rvc_index_rate": tk.DoubleVar(value=0.65),
             "rvc_pitch_shift": tk.IntVar(value=0),
             "rvc_f0_method": tk.StringVar(value="pm"),
+            "rvc_protect": tk.DoubleVar(value=0.33),
+            "rvc_rms_mix_rate": tk.DoubleVar(value=0.25),
+            "rvc_filter_radius": tk.IntVar(value=3),
         },
         "Экспрессия": {
             "qc_enabled": tk.BooleanVar(value=True),
@@ -171,6 +180,9 @@ def build_quality_params():
             "rvc_index_rate": tk.DoubleVar(value=0.75),
             "rvc_pitch_shift": tk.IntVar(value=0),
             "rvc_f0_method": tk.StringVar(value="harvest"),
+            "rvc_protect": tk.DoubleVar(value=0.33),
+            "rvc_rms_mix_rate": tk.DoubleVar(value=0.25),
+            "rvc_filter_radius": tk.IntVar(value=3),
         },
     }
     PRESET_DESCRIPTIONS = {
@@ -673,6 +685,7 @@ def open_quality_settings(preset_name):
         "loading": False,
         "playing": False,
         "token": 0,
+        "play_token": 0,
         "path": None,
     }
     parameter_preview_btn = CompatCTkButton(
@@ -765,6 +778,36 @@ def open_quality_settings(preset_name):
     f0_menu.pack(side="right")
     ToolTip(f0_menu, "Метод Pitch (f0) для RVC")
 
+    advanced_label = tk.Label(
+        rvc_controls,
+        text=t("rvc_advanced_title"),
+        bg=Colors.BG_CARD,
+        fg=Colors.TEXT_MAIN,
+        font=("Segoe UI", scaled_font_size(10), "bold"),
+    )
+    advanced_label.pack(anchor="w", pady=(12, 2))
+    protect_scale, protect_title, protect_value = _slider_row(
+        rvc_controls,
+        t("rvc_protect_label"),
+        params["rvc_protect"],
+        0,
+        0.5,
+        0.01,
+        t("rvc_protect_tip"),
+    )
+    rms_scale, rms_title, rms_value = _slider_row(
+        rvc_controls, t("rvc_rms_label"), params["rvc_rms_mix_rate"], 0, 1, 0.05, t("rvc_rms_tip")
+    )
+    radius_scale, radius_title, radius_value = _slider_row(
+        rvc_controls,
+        t("rvc_filter_label"),
+        params["rvc_filter_radius"],
+        0,
+        3,
+        1,
+        t("rvc_filter_tip"),
+    )
+
     def _update_parameter_preview_button():
         try:
             model_name = str(params["rvc_model"].get() or "")
@@ -820,6 +863,9 @@ def open_quality_settings(preset_name):
         index_rate = float(params["rvc_index_rate"].get())
         pitch_shift = int(params["rvc_pitch_shift"].get())
         f0_method = str(params["rvc_f0_method"].get() or "rmvpe")
+        protect = float(params["rvc_protect"].get())
+        rms_mix_rate = float(params["rvc_rms_mix_rate"].get())
+        filter_radius = int(params["rvc_filter_radius"].get())
         reference_stat = os.stat(reference_path)
         model_stat = os.stat(model_path)
         index_path = os.path.join(
@@ -843,6 +889,9 @@ def open_quality_settings(preset_name):
                 f"{index_rate:.4f}",
                 str(pitch_shift),
                 f0_method,
+                f"protect={protect:.4f}",
+                f"rms={rms_mix_rate:.4f}",
+                f"filter={filter_radius}",
                 "source_seconds=6",
             ]
         )
@@ -858,6 +907,9 @@ def open_quality_settings(preset_name):
             "index_rate": index_rate,
             "pitch_shift": pitch_shift,
             "f0_method": f0_method,
+            "protect": protect,
+            "rms_mix_rate": rms_mix_rate,
+            "filter_radius": filter_radius,
             "fingerprint": fingerprint,
             "cache_path": cache_path,
         }, None
@@ -930,11 +982,18 @@ def open_quality_settings(preset_name):
         try:
             from engine.gui import player as shared_player
 
+            parameter_preview_state["play_token"] += 1
+            play_token = parameter_preview_state["play_token"]
+
             def on_state_change(playing):
                 try:
                     win.after(
                         0,
-                        lambda: _on_parameter_preview_player_state(bool(playing)),
+                        lambda: (
+                            _on_parameter_preview_player_state(bool(playing))
+                            if play_token == parameter_preview_state["play_token"]
+                            else None
+                        ),
                     )
                 except Exception:
                     pass
@@ -1035,7 +1094,10 @@ def open_quality_settings(preset_name):
         if parameter_preview_state["playing"]:
             from engine.gui import player as shared_player
 
+            same_source = str(parameter_preview_state.get("path") or "").endswith(".source.wav")
             shared_player.stop_rvc_preview()
+            if same_source:
+                return
         request, reason = _build_parameter_preview_request()
         if request is None:
             diagnostic_emit("RVC preview unavailable", f"reason={reason}")
@@ -1073,6 +1135,7 @@ def open_quality_settings(preset_name):
         if parameter_preview_state["loading"]:
             return
         if parameter_preview_state["playing"]:
+            was_source = str(parameter_preview_state.get("path") or "").endswith(".source.wav")
             try:
                 from engine.gui import player as shared_player
 
@@ -1081,7 +1144,8 @@ def open_quality_settings(preset_name):
                 parameter_preview_state["playing"] = False
                 parameter_preview_state["path"] = None
                 _update_parameter_preview_button()
-            return
+            if not was_source:
+                return
 
         request, reason = _build_parameter_preview_request()
         if request is None:
@@ -1142,12 +1206,29 @@ def open_quality_settings(preset_name):
                 fg=Colors.TEXT_MAIN if enabled else Colors.TEXT_DIM,
                 troughcolor=Colors.BG_INPUT if enabled else Colors.BG_DARK,
             )
+            for scale in (protect_scale, rms_scale, radius_scale):
+                scale.config(
+                    state=state,
+                    fg=Colors.TEXT_MAIN if enabled else Colors.TEXT_DIM,
+                    troughcolor=Colors.BG_INPUT if enabled else Colors.BG_DARK,
+                )
             dim = Colors.TEXT_MAIN if enabled else Colors.TEXT_DIM
-            for w in (lbl_model_title, lbl_index_title, lbl_pitch_title, lbl_f0_title):
+            for w in (
+                lbl_model_title,
+                lbl_index_title,
+                lbl_pitch_title,
+                lbl_f0_title,
+                advanced_label,
+                protect_title,
+                rms_title,
+                radius_title,
+            ):
                 w.config(fg=dim)
             accent_or_dim = Colors.ACCENT if enabled else Colors.TEXT_DIM
             lbl_index_val.config(fg=accent_or_dim)
             lbl_pitch_val.config(fg=accent_or_dim)
+            for w in (protect_value, rms_value, radius_value):
+                w.config(fg=accent_or_dim)
             if enabled:
                 rvc_controls.pack(fill="x")
             else:
@@ -1162,6 +1243,9 @@ def open_quality_settings(preset_name):
         "rvc_index_rate",
         "rvc_pitch_shift",
         "rvc_f0_method",
+        "rvc_protect",
+        "rvc_rms_mix_rate",
+        "rvc_filter_radius",
     ):
         params[preview_key].trace_add(
             "write",
@@ -1395,6 +1479,9 @@ def open_quality_settings(preset_name):
         params["rvc_index_rate"].set(rd[2])
         params["rvc_pitch_shift"].set(rd[3])
         params["rvc_f0_method"].set(rd[4])
+        params["rvc_protect"].set(0.33)
+        params["rvc_rms_mix_rate"].set(0.25)
+        params["rvc_filter_radius"].set(3)
 
     def _force_scroll_update():
         try:

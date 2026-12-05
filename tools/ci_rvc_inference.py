@@ -48,7 +48,14 @@ with tempfile.TemporaryDirectory(prefix="rvc-inference-") as folder:
     # The processor disables the library's own unverified downloader.
     processor = RVCPostProcessor(models_dir=str(root), device="cpu:0")
     processor.run_inference_via_lib(
-        str(source), str(output), "test", f0_method="rmvpe", index_rate=0
+        str(source),
+        str(output),
+        "test",
+        f0_method="rmvpe",
+        index_rate=0,
+        protect=0.12,
+        rms_mix_rate=0.7,
+        filter_radius=1,
     )
     data, rate = sf.read(output)
     assert len(data) > 0 and np.isfinite(data).all() and rate == 48000

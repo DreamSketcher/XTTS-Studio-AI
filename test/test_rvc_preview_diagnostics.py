@@ -149,3 +149,60 @@ def test_pruning_keeps_or_removes_ab_as_one_entry(tmp_path, monkeypatch):
     assert not (tmp_path / "0.wav.source.wav").exists()
     assert (tmp_path / "2.wav").exists()
     assert (tmp_path / "2.wav.source.wav").exists()
+
+
+@pytest.mark.parametrize(
+    "values",
+    [(0.6, 0.2, 3), (-0.1, 0.2, 3), (0.3, float("nan"), 3), (0.3, 0.2, 2.5), (0.3, 0.2, -1)],
+)
+def test_advanced_rvc_options_are_validated(values):
+    with pytest.raises(rvc_pipeline.RVCPipelineError):
+        rvc_pipeline.validate_rvc_advanced(*values)
+
+
+def test_advanced_options_reach_isolated_worker(tmp_path, monkeypatch):
+    monkeypatch.setattr(rvc_environment, "mode", lambda: "isolated")
+    monkeypatch.setattr(rvc_environment, "is_worker", lambda: False)
+    monkeypatch.setattr(rvc_pipeline, "diagnostics_enabled", lambda: False)
+    model = tmp_path / "voice.pth"
+    model.write_bytes(b"trusted")
+    rvc_pipeline.mark_rvc_checkpoint_trusted(str(model))
+    source = tmp_path / "voice.wav"
+    source.write_bytes(b"input")
+    seen = []
+
+    def run(cmd, **kwargs):
+        seen.extend(cmd)
+        Path(cmd[cmd.index("--output") + 1]).write_bytes(b"audio")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(rvc_pipeline.subprocess, "run", run)
+    rvc_pipeline.RVCPostProcessor(str(tmp_path), "cpu").run_inference_via_lib(
+        str(source), str(source), "voice", protect=0.12, rms_mix_rate=0.7, filter_radius=1
+    )
+    assert seen[seen.index("--protect") + 1] == "0.12"
+    assert seen[seen.index("--rms-mix-rate") + 1] == "0.7"
+    assert seen[seen.index("--filter-radius") + 1] == "1"
+
+
+def test_advanced_options_reach_preview_processor(tmp_path):
+    req = request(tmp_path)
+    req.update(protect=0.12, rms_mix_rate=0.7, filter_radius=1)
+    received = []
+
+    def convert(**kwargs):
+        received.append(kwargs)
+        Path(kwargs["output_path"]).write_bytes(b"output")
+
+    rvc_preview.render_parameter_preview(
+        req,
+        SimpleNamespace(run_inference_via_lib=convert),
+        lambda p: (p, None),
+        lambda *a, **k: None,
+        "id",
+    )
+    assert (received[0]["protect"], received[0]["rms_mix_rate"], received[0]["filter_radius"]) == (
+        0.12,
+        0.7,
+        1,
+    )

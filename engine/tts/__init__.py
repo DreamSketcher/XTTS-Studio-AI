@@ -571,6 +571,9 @@ def run_tts(
                 rvc_index_rate = preset.pop("rvc_index_rate", 0.75)
                 rvc_pitch_shift = preset.pop("rvc_pitch_shift", 0)
                 rvc_f0_method = preset.pop("rvc_f0_method", "rmvpe")
+                rvc_protect = preset.pop("rvc_protect", 0.33)
+                rvc_rms_mix_rate = preset.pop("rvc_rms_mix_rate", 0.25)
+                rvc_filter_radius = preset.pop("rvc_filter_radius", 3)
 
                 # #2: temperature schedule — компенсация угасания на перечислениях
                 if ai_conductor_enabled and conductor_map and i < len(conductor_map):
@@ -793,6 +796,9 @@ def run_tts(
                             index_rate=rvc_index_rate,
                             pitch_shift=rvc_pitch_shift,
                             f0_method=rvc_f0_method,
+                            protect=rvc_protect,
+                            rms_mix_rate=rvc_rms_mix_rate,
+                            filter_radius=rvc_filter_radius,
                         )
                     except Exception as rvc_err:
                         raise RuntimeError(f"RVC conversion failed: {rvc_err}") from rvc_err

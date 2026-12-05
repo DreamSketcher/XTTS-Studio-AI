@@ -19,6 +19,9 @@ def main():
     ):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--trace-id", default="")
+    parser.add_argument("--protect", type=float, default=0.33)
+    parser.add_argument("--rms-mix-rate", type=float, default=0.25)
+    parser.add_argument("--filter-radius", type=int, default=3)
     args = parser.parse_args()
     if args.trace_id:
         # Set only by the parent when the user enabled diagnostics.
@@ -36,6 +39,9 @@ def main():
         f0_method=args.method,
         index_rate=float(args.index_rate),
         trace_id=args.trace_id,
+        protect=args.protect,
+        rms_mix_rate=args.rms_mix_rate,
+        filter_radius=args.filter_radius,
     )
 
 

@@ -38,6 +38,9 @@ def render_parameter_preview(request, processor, prepare_source, prune_cache, tr
             pitch_shift=request["pitch_shift"],
             f0_method=request["f0_method"],
             trace_id=trace_id,
+            protect=request.get("protect", 0.33),
+            rms_mix_rate=request.get("rms_mix_rate", 0.25),
+            filter_radius=request.get("filter_radius", 3),
         )
         if not os.path.isfile(part_path) or os.path.getsize(part_path) == 0:
             raise RuntimeError("RVC preview output was not created")
