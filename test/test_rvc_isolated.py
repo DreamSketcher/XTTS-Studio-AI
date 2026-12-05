@@ -245,3 +245,31 @@ def test_upstream_conversion_success_passthrough():
     engine = SimpleNamespace(vc=vc, infer_file=lambda *_: vc.vc_single())
     assert _infer_file_with_upstream_errors(engine, "in.wav", "out.wav") is result
     assert vc.vc_single is original
+
+
+def test_rvc_cpu_request_overrides_upstream_mps_without_mutating_singleton():
+    from engine.rvc_pipeline import _honor_cpu_device
+
+    original = SimpleNamespace(device="mps", is_half=True, x_pad=3)
+    vc = SimpleNamespace(config=original)
+    engine = SimpleNamespace(config=original, vc=vc, device="cpu:0")
+    _honor_cpu_device(engine, "cpu:0")
+    assert original.device == "mps" and original.is_half is True
+    assert engine.config is vc.config and engine.config is not original
+    assert engine.config.device == engine.device == "cpu"
+    assert engine.config.is_half is False
+    assert (
+        engine.config.x_pad,
+        engine.config.x_query,
+        engine.config.x_center,
+        engine.config.x_max,
+    ) == (1, 6, 38, 41)
+
+
+def test_rvc_gpu_request_keeps_upstream_configuration():
+    from engine.rvc_pipeline import _honor_cpu_device
+
+    config = SimpleNamespace(device="cuda:0")
+    engine = SimpleNamespace(config=config, vc=SimpleNamespace(config=config), device="cuda:0")
+    _honor_cpu_device(engine, "cuda:0")
+    assert engine.config is config and engine.vc.config is config

@@ -311,6 +311,30 @@ class RVCNotAvailableError(Exception):
 _RVC_CONSTRUCTION_LOCK = threading.Lock()
 
 
+def _honor_cpu_device(engine, device):
+    """rvc-python 0.1.5 auto-selects CUDA/MPS even when CPU was requested.
+
+    Config is an upstream singleton: copy it before changing the current engine
+    so a CPU request does not mutate another engine's configuration.
+    """
+    if not str(device).lower().startswith("cpu"):
+        return
+    config = getattr(engine, "config", None)
+    vc = getattr(engine, "vc", None)
+    if config is None or vc is None:
+        return
+    import copy
+
+    config = copy.copy(config)
+    config.device = "cpu"
+    config.instead = "cpu"
+    config.is_half = False
+    config.use_jit = False
+    config.x_pad, config.x_query, config.x_center, config.x_max = 1, 6, 38, 41
+    engine.config = vc.config = config
+    engine.device = "cpu"
+
+
 def _create_verified_rvc_engine(infer_module, device, *, asset_progress=None):
     """Override the upstream implicit downloader only during construction.
 
@@ -343,6 +367,7 @@ def _create_verified_rvc_engine(infer_module, device, *, asset_progress=None):
         infer_module.download_rvc_models = verify_only
         try:
             engine = infer_module.RVCInference(device=device)
+            _honor_cpu_device(engine, device)
             if rvc_environment.is_worker():
                 engine.lib_dir = str(directory)
                 engine.vc.lib_dir = str(directory)
