@@ -93,6 +93,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Install audio tools
+        run: command -v ffmpeg >/dev/null || brew install ffmpeg
       - name: Test actual isolated RVC installation and CPU conversion
         shell: bash
         run: |
