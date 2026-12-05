@@ -60,3 +60,15 @@ def test_rejects_symlink(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="ссылка"):
         compat.patch_fairseq(tmp_path)
     assert other.read_bytes() == b"old"
+
+
+def test_real_fairseq_metadata_key_does_not_depend_on_site_builtin():
+    _, _, replacements = compat._PATCHES["dataclass/configs.py"]
+    assert (b"metadata={help:", b'metadata={"help":') in replacements
+    # `help` is installed by site; isolated Python starts with -S.
+    source = b'entry = dict(metadata={help: "description"})'
+    for old, new in replacements:
+        source = source.replace(old, new)
+    namespace = {"__builtins__": {"dict": dict}}
+    exec(source, namespace)
+    assert namespace["entry"]["metadata"] == {"help": "description"}

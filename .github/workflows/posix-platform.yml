@@ -64,6 +64,18 @@ jobs:
         run: python tools/ci_posix_first_run.py
         env:
           PYTHONPATH: .
+  macos-first-install:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build and verify the pinned CPU environment on macOS
+        run: python tools/ci_posix_first_run.py
+        env:
+          PYTHONPATH: .
   linux-isolated-rvc:
     runs-on: ubuntu-latest
     timeout-minutes: 45

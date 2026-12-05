@@ -213,3 +213,8 @@ def test_probe_preserves_stage_if_process_tree_cannot_be_stopped(tmp_path, monke
     monkeypatch.setattr(rvc_isolated_install, "run_cancellable", unsafe)
     with pytest.raises(ProcessTreeStopError, match="child still running"):
         rvc_isolated_install.isolated_status(tmp_path, cancel_event=threading.Event())
+
+
+def test_isolated_seed_includes_pkg_resources_provider():
+    # pyworld imports pkg_resources; -I -S must not fall back to the host.
+    assert "setuptools" in rvc_isolated_install._SEED_PACKAGES
