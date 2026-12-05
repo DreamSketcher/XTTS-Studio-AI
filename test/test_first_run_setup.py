@@ -422,3 +422,18 @@ def test_rvc_runtime_changes_only_after_success(tmp_path, monkeypatch, outcome, 
     assert settings["rvc_runtime_mode"] == expected
     assert calls[0][1]["rvc_mode"] == "isolated"
     assert saved[0]["rvc_runtime_mode"] == "shared"
+
+
+def test_macos_tcl8_uses_compatible_dnd_without_changing_windows_or_linux(tmp_path):
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text(
+        "torch==2.2.2\ntorchaudio==2.2.2\ntorchvision==0.17.2\n" "tkinterdnd2==0.4.4.1\n",
+        encoding="utf-8",
+    )
+    assert "tkinterdnd2==0.4.3" in first_run._requirements_without_torch(
+        requirements, platform="darwin"
+    )
+    for platform in ("win32", "linux"):
+        assert "tkinterdnd2==0.4.4.1" in first_run._requirements_without_torch(
+            requirements, platform=platform
+        )

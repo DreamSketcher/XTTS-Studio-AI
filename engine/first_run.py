@@ -24,8 +24,9 @@ def is_empty_target(target=TARGET):
     return not path.exists() or (path.is_dir() and not any(path.iterdir()))
 
 
-def _requirements_without_torch(path, *, windows_tts=False):
+def _requirements_without_torch(path, *, windows_tts=False, platform=None):
     """Reject arbitrary pip options, URLs and unpinned requirements."""
+    platform = sys.platform if platform is None else platform
     lines = []
     family = {"torch", "torchaudio", "torchvision"}
     seen = set()
@@ -45,6 +46,12 @@ def _requirements_without_torch(path, *, windows_tts=False):
             expected = {"torch": "2.2.2", "torchaudio": "2.2.2", "torchvision": "0.17.2"}
             if match.group(2) != expected[name] or ";" in line:
                 raise ValueError(f"Несовместимая фиксация {name}: {line}")
+        elif name == "tkinterdnd2" and platform == "darwin":
+            # 0.4.4.1 bundles a Tcl 9-only arm64 dylib, incompatible with
+            # Python 3.11's Tcl/Tk 8.6. Keep Windows/Linux pins unchanged.
+            if match.group(2) != "0.4.4.1" or ";" in line:
+                raise ValueError(f"Неожиданная версия tkinterdnd2: {line}")
+            lines.append("tkinterdnd2==0.4.3")
         elif name == "tts" and windows_tts:
             if match.group(2) != "0.22.0" or ";" in line:
                 raise ValueError(f"Несовместимая фиксация TTS: {line}")
