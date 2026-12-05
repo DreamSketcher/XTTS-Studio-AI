@@ -14,6 +14,8 @@ from engine.staged_install import staged_install
 
 # Only RVC's runtime and model-processing packages, not the full XTTS stack.
 _SEED_PACKAGES = (
+    # Linux pyworld imports pkg_resources even under isolated -S startup.
+    "setuptools",
     "numpy",
     "scipy",
     "librosa",
