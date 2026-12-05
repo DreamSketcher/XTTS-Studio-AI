@@ -85,6 +85,27 @@ jobs:
           fi
         env:
           PYTHONPATH: .
+  macos-isolated-rvc:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test actual isolated RVC installation and CPU conversion
+        shell: bash
+        run: |
+          set +e
+          python tools/ci_rvc_isolated_windows.py > rvc-macos.log 2>&1
+          code=$?
+          tail -n 100 rvc-macos.log
+          if [ "$code" -ne 0 ]; then
+            python -c 'from pathlib import Path; text=Path("rvc-macos.log").read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit "$code"
+          fi
+        env:
+          PYTHONPATH: .
   linux-isolated-rvc:
     runs-on: ubuntu-latest
     timeout-minutes: 45
