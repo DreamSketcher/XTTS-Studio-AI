@@ -14,8 +14,8 @@ from engine.env_core import cpu_gpu, torch_setup
 from engine.install_lock import InstallLock
 import engine.install_lock as install_lock
 
-if not sys.platform.startswith("linux"):
-    raise RuntimeError("This test requires a Linux runner")
+if not (sys.platform.startswith("linux") or sys.platform == "win32"):
+    raise RuntimeError("This test requires a Linux or Windows runner")
 actual_gpu = cpu_gpu.detect_gpu()
 print("ACTUAL_HARDWARE", actual_gpu, flush=True)
 if actual_gpu.get("vendor") == "nvidia":
