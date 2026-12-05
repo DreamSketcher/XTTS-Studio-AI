@@ -1,0 +1,65 @@
+"""Linux CPU end-to-end XTTS smoke: pinned download, reference and real audio.
+
+Uses a synthetic espeak reference, never a person's voice. CI bypasses the
+interactive consent gate only for this isolated test; it does not persist a
+user's consent or change the production gate.
+"""
+
+import os
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+import torch
+
+from engine import xtts_engine
+import engine.tts as tts
+
+with tempfile.TemporaryDirectory(prefix="xtts-real-synthesis-") as folder:
+    root = Path(folder)
+    model = root / "model"
+    xtts_engine.ENGINE_DIR = str(model)
+    last = [0.0]
+
+    def progress(event):
+        if time.monotonic() - last[0] >= 10 or event.get("stage") == "verify":
+            print(event, flush=True)
+            last[0] = time.monotonic()
+
+    result = xtts_engine.download_engine(progress_cb=progress)
+    assert result.get("ok"), result
+    assert xtts_engine.engine_status(deep=True)["state"] == "ok"
+    reference = root / "reference.wav"
+    subprocess.run(
+        [
+            "espeak",
+            "-s",
+            "135",
+            "-w",
+            str(reference),
+            "This is a synthetic reference voice for testing speech generation on a computer. "
+            "The quick brown fox jumps over the lazy dog. It is a lovely day for a short test.",
+        ],
+        check=True,
+    )
+    # Keep all generated assets in CI's temporary directory.
+    tts.BASE_DIR = str(root)
+    tts.MODEL_DIR = str(model)
+    tts.ensure_coqui_tos_agreed = lambda: None
+    tts.detect_device = lambda: "cpu"
+    torch.set_num_threads(2)
+    output = root / "speech.wav"
+    path = tts.run_tts(
+        "This is a short test of speech generation.",
+        str(reference),
+        language="en",
+        quality_params={"output_path_override": str(output), "word_replacer_enabled": False},
+    )
+    assert path and Path(path).is_file(), path
+    audio, rate = sf.read(path)
+    assert rate > 0 and len(audio) > rate // 10 and np.isfinite(audio).all()
+    assert np.max(np.abs(audio)) > 1e-5
+    print("LINUX_REAL_XTTS_CPU_SYNTHESIS_OK", len(audio), rate, flush=True)

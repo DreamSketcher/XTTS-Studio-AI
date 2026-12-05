@@ -1,0 +1,19 @@
+name: Linux real XTTS CPU synthesis (experimental)
+on:
+  workflow_dispatch:
+jobs:
+  linux-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth ffmpeg libsndfile1 espeak
+      - name: First install, GUI and real XTTS synthesis
+        run: python tools/ci_posix_first_run.py
+        env:
+          PYTHONPATH: .
+          XTTS_CI_REAL_SYNTHESIS: '1'

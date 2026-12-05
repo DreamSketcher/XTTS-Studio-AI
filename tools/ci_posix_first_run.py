@@ -33,3 +33,12 @@ with tempfile.TemporaryDirectory(prefix="xtts-posix-first-", dir=Path.cwd()) as 
             check=True,
             timeout=120,
         )
+
+    if os.environ.get("XTTS_CI_REAL_SYNTHESIS") == "1":
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(first_run.TARGET), str(Path.cwd())]))
+        subprocess.run(
+            [sys.executable, "tools/ci_posix_xtts_synthesis.py"],
+            env=env,
+            check=True,
+            timeout=2400,
+        )
