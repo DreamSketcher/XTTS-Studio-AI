@@ -972,7 +972,7 @@ def open_quality_settings(preset_name):
     def _on_parameter_preview_player_state(playing):
         diagnostic_emit(
             "RVC preview playback state",
-            f"id={parameter_preview_state.get('trace_id')!r}; playing={bool(playing)}; path={parameter_preview_state.get('path')!r}",
+            f"id={parameter_preview_state.get('trace_id', '')}; playing={bool(playing)}; path={parameter_preview_state.get('path')!r}",
         )
         parameter_preview_state["playing"] = bool(playing)
         if not playing:
@@ -1132,7 +1132,13 @@ def open_quality_settings(preset_name):
         threading.Thread(target=worker, daemon=True).start()
 
     def _play_source_preview():
+        trace_id = uuid.uuid4().hex[:12]
+        diagnostic_emit(
+            "RVC preview A button",
+            f"id={trace_id}; loading={parameter_preview_state['loading']}; playing={parameter_preview_state['playing']}",
+        )
         if parameter_preview_state["loading"]:
+            diagnostic_emit("RVC preview ignored", f"id={trace_id}; reason=already-loading")
             return
         if parameter_preview_state["playing"]:
             from engine.gui import player as shared_player
@@ -1141,9 +1147,14 @@ def open_quality_settings(preset_name):
             shared_player.stop_rvc_preview()
             if same_source:
                 return
-        request, reason = _build_parameter_preview_request()
+        try:
+            request, reason = _build_parameter_preview_request()
+        except Exception as error:
+            diagnostic_emit("RVC preview request failed", f"id={trace_id}", error=error)
+            _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
+            return
         if request is None:
-            diagnostic_emit("RVC preview unavailable", f"reason={reason}")
+            diagnostic_emit("RVC preview unavailable", f"id={trace_id}; reason={reason}")
             key = (
                 "status_rvc_parameter_preview_no_reference"
                 if reason == "reference"
@@ -1152,17 +1163,24 @@ def open_quality_settings(preset_name):
             _safe_call(set_status, t(key))
             return
         source_cache = request["cache_path"] + ".source.wav"
-        if not os.path.isfile(source_cache):
+        cached = os.path.isfile(source_cache)
+        diagnostic_emit(
+            "RVC preview source cache", f"id={trace_id}; path={source_cache!r}; hit={cached}"
+        )
+        if not cached:
             # Prepare the same bounded reference used by B, without launching RVC.
-            source, temp = _prepare_parameter_preview_source(request["reference_path"])
+            temp = None
             try:
+                source, temp = _prepare_parameter_preview_source(
+                    request["reference_path"], trace_id=trace_id
+                )
                 import shutil
 
                 shutil.copyfile(source, source_cache + ".part")
                 os.replace(source_cache + ".part", source_cache)
                 rvc_catalog.prune_parameter_preview_cache(request["model_name"], keep=6)
             except Exception as error:
-                diagnostic_emit("RVC source preview failed", "", error=error)
+                diagnostic_emit("RVC source preview failed", f"id={trace_id}", error=error)
                 _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
                 return
             finally:
@@ -1172,7 +1190,7 @@ def open_quality_settings(preset_name):
                             os.remove(path)
                         except OSError:
                             pass
-        _play_parameter_preview(source_cache)
+        _play_parameter_preview(source_cache, trace_id)
 
     def _toggle_parameter_preview():
         trace_id = uuid.uuid4().hex[:12]
@@ -1196,7 +1214,12 @@ def open_quality_settings(preset_name):
             if not was_source:
                 return
 
-        request, reason = _build_parameter_preview_request()
+        try:
+            request, reason = _build_parameter_preview_request()
+        except Exception as error:
+            diagnostic_emit("RVC preview request failed", f"id={trace_id}", error=error)
+            _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
+            return
         if request is None:
             diagnostic_emit("RVC preview unavailable", f"id={trace_id}; reason={reason}")
             key = (
@@ -1217,7 +1240,8 @@ def open_quality_settings(preset_name):
         )
         if cached_ready:
             diagnostic_emit(
-                "RVC preview cache hit", f"model={request['model_name']!r}; path={cache_path!r}"
+                "RVC preview cache hit",
+                f"id={trace_id}; model={request['model_name']!r}; path={cache_path!r}",
             )
             _play_parameter_preview(cache_path, trace_id)
             return

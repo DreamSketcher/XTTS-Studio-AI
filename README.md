@@ -94,6 +94,10 @@ The console warns about possible clipping, silence, short chunks and abrupt dire
 
 > Index is meaningful only when a matching `.index` exists. RVC changes the timbre of generated audio, but it does not repair poor base-XTTS pronunciation.
 
+### 🔍 Diagnostic trace
+
+Enable **Diagnostic trace in console** in theme settings and repeat the action; the console context menu can copy the entire log. Turn it off afterwards. RVC preview events share an `id` and cover cache, audio preparation, asset verification, isolated worker progress, errors and playback. `hit=True` means the cached preview was used rather than a fresh conversion. The trace can contain local paths, model names and exception details, so review it before sharing; third-party errors may contain personal information. Speech text is not intentionally included in diagnostic events.
+
 ### 📚 Produce long-form narration
 
 - chapters, scripts, lectures, and voice-over;

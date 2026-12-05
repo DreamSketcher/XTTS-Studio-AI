@@ -7,6 +7,7 @@ only the heavyweight XTTS torch import with a CPU stub; worker torch is real.
 """
 
 import os
+import re
 import sys
 import time
 import threading
@@ -164,6 +165,9 @@ with tempfile.TemporaryDirectory(prefix="rvc preview gui ", dir=Path.cwd()) as f
                     audio, rate = sf.read(output)
                     assert audio.size and np.isfinite(audio).all() and rate == 48000
                     state["output"] = output
+                    ids = re.findall(r"RVC preview B button: id=([0-9a-f]+)", trace)
+                    assert len(ids) == 1, ids
+                    state["success_id"] = ids[0]
                     for stage in (
                         "RVC preview B button",
                         "RVC preview cache",
@@ -173,7 +177,9 @@ with tempfile.TemporaryDirectory(prefix="rvc preview gui ", dir=Path.cwd()) as f
                         "RVC preview UI completion",
                         "RVC preview playback state",
                     ):
-                        assert stage in trace, f"missing trace stage: {stage}"
+                        assert any(
+                            stage in line and f"id={ids[0]}" in line for line in trace.splitlines()
+                        ), f"missing correlated trace stage: {stage}"
                     player.stop_rvc_preview()
                     state["phase"] = "cache"
                     window.after(300, check)
@@ -183,6 +189,19 @@ with tempfile.TemporaryDirectory(prefix="rvc preview gui ", dir=Path.cwd()) as f
                 state["phase"] = "cache_wait"
             elif state["phase"] == "cache_wait":
                 if "hit=True" in trace:
+                    ids = re.findall(r"RVC preview B button: id=([0-9a-f]+)", trace)
+                    assert len(ids) == 2 and ids[0] != ids[1], ids
+                    assert any(
+                        "RVC preview cache:" in line
+                        and "hit=True" in line
+                        and f"id={ids[1]}" in line
+                        for line in trace.splitlines()
+                    )
+                    assert any(
+                        "RVC preview playback dispatched:" in line and f"id={ids[1]}" in line
+                        for line in trace.splitlines()
+                    )
+                    assert sum("RVC worker started:" in line for line in trace.splitlines()) == 1
                     player.stop_rvc_preview()
                     params["rvc_model"].set("broken")
                     state["phase"] = "failure_start"
@@ -193,8 +212,19 @@ with tempfile.TemporaryDirectory(prefix="rvc preview gui ", dir=Path.cwd()) as f
                 state["phase"] = "failure"
             elif state["phase"] == "failure":
                 if "RVC preview UI completion" in trace and "ok=False" in trace:
-                    assert "RVC preview worker failed" in trace
-                    assert "Traceback" in trace and "RVC worker exit" in trace
+                    ids = re.findall(r"RVC preview B button: id=([0-9a-f]+)", trace)
+                    assert len(ids) == 3 and len(set(ids)) == 3, ids
+                    for stage in (
+                        "RVC preview cache:",
+                        "RVC worker started:",
+                        "RVC worker exit:",
+                        "RVC preview worker failed:",
+                        "RVC preview UI completion:",
+                    ):
+                        assert any(
+                            stage in line and f"id={ids[2]}" in line for line in trace.splitlines()
+                        ), stage
+                    assert "Traceback" in trace
                     assert state["output"].is_file()
                     redirect._drain_queue()
                     displayed = text.get("1.0", "end-1c")
