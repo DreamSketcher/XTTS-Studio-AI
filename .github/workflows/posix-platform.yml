@@ -8,6 +8,9 @@ on:
       - 'engine/gui/main_window.py'
       - 'images/xtts-icon.png'
       - 'test/test_posix_icon.py'
+      - 'test/test_posix_launcher.py'
+      - 'Start_XTTS.sh'
+      - 'Start_XTTS.command'
       - 'engine/tts/**'
       - 'engine/first_run.py'
       - 'engine/ffmpeg_setup.py'
@@ -46,7 +49,7 @@ jobs:
       - run: python -m pip install pytest numpy soundfile pydub num2words langdetect
       - name: Test platform resolution and real WAV/MP3 export
         run: |
-          python -m pytest -q test/test_audio_tools.py test/test_posix_icon.py test/test_fairseq_posix_compat.py
+          python -m pytest -q test/test_audio_tools.py test/test_posix_icon.py test/test_fairseq_posix_compat.py test/test_posix_launcher.py
           python tools/ci_posix_audio.py
         env:
           PYTHONPATH: .

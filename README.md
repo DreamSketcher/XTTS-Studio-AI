@@ -31,21 +31,27 @@ The published portable application is still Windows-only. Linux and macOS source
 support is **experimental**, not a packaged or signed release. CI exercises CPU
 first installation, real XTTS synthesis and isolated RVC conversion with synthetic
 fixtures, plus WAV/MP3 export; this is not a guarantee for every machine or voice.
-GUI creation is also tested on macOS and on Linux under Xvfb. Hardware
-acceleration is not certified: a test-only Apple MPS workaround passed a synthetic
-smoke test, but is not enabled in the application; NVIDIA CUDA has not been tested here.
+GUI creation is also tested on macOS and on Linux under Xvfb. Apple MPS is an
+experimental, explicit XTTS device choice on macOS: it requires confirmation and
+restart, uses CPU for the spectrogram workaround and PyTorch fallback for unsupported
+operations; RVC remains on CPU. MPS is not guaranteed for every machine or model.
+NVIDIA CUDA wheels and rollback were checked without a GPU, but real NVIDIA inference
+has not been tested because no GPU runner is available.
 
 For CUDA test coverage and real GPU runner requirements, see [NVIDIA CI](docs/NVIDIA_CI.ru.md) (Russian).
 
 For a trial, use a writable checkout, Python 3.11 with `pip` and `tkinter`, and
 install system FFmpeg/ffprobe and libsndfile (for example via your Linux package
 manager; on macOS FFmpeg can be installed with `brew install ffmpeg`). Confirm
-`python3.11 -m tkinter` opens a window, then run `python3.11 gui.py` from the
-checkout in a desktop session. The first-run prompt asks before installing pinned
+`python3.11 -m tkinter` opens a window, then run `./Start_XTTS.sh` from the
+checkout in a desktop session (or `python3.11 gui.py`). On macOS, `Start_XTTS.command`
+is a Finder entry point when executable permissions and PATH are configured. Set
+`XTTS_PYTHON` to the Python 3.11 executable if it is not named `python3.11` on PATH. The first-run prompt asks before installing pinned
 packages into `python/xtts_env`; allow several gigabytes and an internet connection.
 XTTS model download and its license consent are separate. RVC is optional and
 can use its own environment. Back up your data before trying experimental builds.
-The Windows release updater is disabled on Linux and macOS until a compatible signed channel exists. Do not reuse a Windows environment directory on another OS.
+The Windows release updater is disabled on Linux and macOS until a compatible
+signed channel exists. Do not reuse a Windows environment directory on another OS.
 
 ---
 
