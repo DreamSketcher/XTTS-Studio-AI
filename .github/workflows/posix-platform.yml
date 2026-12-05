@@ -65,6 +65,15 @@ jobs:
         with:
           python-version: '3.11'
       - name: Test actual isolated RVC installation and CPU conversion
-        run: python tools/ci_rvc_isolated_windows.py
+        shell: bash
+        run: |
+          set +e
+          python tools/ci_rvc_isolated_windows.py > rvc-linux.log 2>&1
+          code=$?
+          tail -n 100 rvc-linux.log
+          if [ "$code" -ne 0 ]; then
+            python -c 'from pathlib import Path; text="\n".join(Path("rvc-linux.log").read_text(errors="replace").splitlines()[-100:]); print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit "$code"
+          fi
         env:
           PYTHONPATH: .
