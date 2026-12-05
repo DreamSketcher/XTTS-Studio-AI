@@ -1,6 +1,11 @@
 name: Linux real XTTS CPU synthesis (experimental)
 on:
   workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - '.github/workflows/linux-real-xtts.yml'
+      - 'tools/ci_posix_xtts_synthesis.py'
 jobs:
   linux-cpu:
     runs-on: ubuntu-latest
