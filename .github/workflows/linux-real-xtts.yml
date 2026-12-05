@@ -42,7 +42,7 @@ jobs:
       - name: Install system dependencies
         run: |
           command -v ffmpeg >/dev/null || brew install ffmpeg
-          command -v espeak >/dev/null || brew install espeak
+          command -v espeak-ng >/dev/null || brew install espeak-ng
       - name: First install and real XTTS synthesis
         shell: bash
         run: |

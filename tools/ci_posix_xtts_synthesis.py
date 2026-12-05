@@ -5,7 +5,7 @@ interactive consent gate only for this isolated test; it does not persist a
 user's consent or change the production gate.
 """
 
-import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix="xtts-real-synthesis-") as folder:
     reference = root / "reference.wav"
     subprocess.run(
         [
-            "espeak",
+            shutil.which("espeak-ng") or shutil.which("espeak") or "espeak",
             "-s",
             "135",
             "-w",

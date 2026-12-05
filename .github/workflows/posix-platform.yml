@@ -103,7 +103,7 @@ jobs:
           code=$?
           tail -n 100 rvc-macos.log
           if [ "$code" -ne 0 ]; then
-            python -c 'from pathlib import Path; text=Path("rvc-macos.log").read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            python -c 'from pathlib import Path; text=Path("rvc-macos.log").read_text(errors="replace"); pos=text.find("Traceback (most recent call last)"); excerpt=text[pos:pos+3500] if pos>=0 else text[-3500:]; print("::error::"+excerpt.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
             exit "$code"
           fi
         env:
