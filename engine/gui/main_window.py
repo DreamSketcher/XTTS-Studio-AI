@@ -267,6 +267,7 @@ def create_main_window(startup_status: str = None):
 
         if _os.path.isfile(ICON_PATH):
             root.iconbitmap(default=ICON_PATH)
+            root.iconbitmap(ICON_PATH)
     except Exception as e:
         print(f"[ICON ERROR] {e}")
     root.title("XTTS Studio AI")

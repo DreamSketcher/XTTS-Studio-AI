@@ -86,9 +86,11 @@ def test_windows_loads_original_icon_for_windows_and_launcher():
         before = icons(root)
         # Same call as the main window, including default for child windows.
         root.iconbitmap(default=ICON_PATH)
+        root.iconbitmap(ICON_PATH)
         after = icons(root)
         assert any(after) and after != before, (before, after)
         child = tk.Toplevel(root)
+        child.iconbitmap(ICON_PATH)
         child.update()
         assert any(icons(child))
         child.destroy()

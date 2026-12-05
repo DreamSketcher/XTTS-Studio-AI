@@ -226,6 +226,7 @@ def _apply_window_icon(win: tk.Toplevel):
     if ico_file:
         try:
             win.iconbitmap(default=ico_file)
+            win.iconbitmap(ico_file)
         except Exception:
             try:
                 win.iconbitmap(ico_file)
@@ -235,6 +236,7 @@ def _apply_window_icon(win: tk.Toplevel):
         def _reapply_icon():
             try:
                 win.iconbitmap(default=ico_file)
+                win.iconbitmap(ico_file)
             except Exception:
                 try:
                     win.iconbitmap(ico_file)
