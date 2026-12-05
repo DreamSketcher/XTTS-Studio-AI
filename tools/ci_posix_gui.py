@@ -1,4 +1,4 @@
-"""Build and close the real GUI under Xvfb; no model, installs or audio device."""
+"""Build and close the real GUI (under Xvfb on Linux); no model, installs or audio device."""
 
 import os
 import sys
