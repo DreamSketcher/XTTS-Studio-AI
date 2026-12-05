@@ -4,6 +4,10 @@ import os
 import sys
 import time
 from datetime import datetime
+from engine.mps_runtime import configure_mps_fallback
+
+configure_mps_fallback()
+
 from engine.prosody_layer import create_prosody_layer
 from engine.word_replacer import WordReplacer
 from engine.text_utils import is_list_item as _is_list_item
@@ -182,10 +186,15 @@ def get_tts():
 
             device = detect_device()
 
-            _tts_instance = TTS(
+            instance = TTS(
                 model_path=MODEL_DIR,
                 config_path=os.path.join(MODEL_DIR, "config.json"),
             ).to(device)
+            if device == "mps":
+                from engine.mps_runtime import configure_xtts_mps
+
+                configure_xtts_mps(instance)
+            _tts_instance = instance
 
             print(f"[XTTS] Model loaded ({device.upper()})")
 

@@ -12,6 +12,12 @@ import sys
 import threading
 import traceback
 
+# Set before any app module can import torch. Only affects macOS, and does not
+# override an explicit user-provided PyTorch setting.
+from engine.mps_runtime import configure_mps_fallback
+
+configure_mps_fallback()
+
 
 def _configure_stdio():
     # A redirected Windows console can use a legacy code page. Progress and

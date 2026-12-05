@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/macos-xtts-mps.yml'
       - 'tools/ci_posix_xtts_synthesis.py'
+      - 'engine/mps_runtime.py'
+      - 'engine/tts/**'
 jobs:
   macos-mps:
     runs-on: macos-latest
@@ -35,5 +37,4 @@ jobs:
           XTTS_CI_SKIP_GUI: '1'
           XTTS_CI_REAL_SYNTHESIS: '1'
           XTTS_CI_DEVICE: mps
-          XTTS_CI_MPS_CPU_SPECTROGRAM: '1'
           PYTORCH_ENABLE_MPS_FALLBACK: '1'

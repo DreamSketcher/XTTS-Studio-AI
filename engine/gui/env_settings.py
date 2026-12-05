@@ -588,11 +588,20 @@ class EnvSettingsWindow(ctk.CTkToplevel):
         lbl_pref.pack(anchor="w", padx=15, pady=(5, 2))
 
         pref_val = self.settings.get("torch_device_preference", "gpu")
+        options = {"gpu": t("opt_pref_gpu"), "cpu": t("opt_pref_cpu")}
+        if sys.platform == "darwin":
+            options["mps"] = t("opt_pref_mps")
 
         def on_pref_changed(value):
-            if value == t("opt_pref_gpu"):
+            pref = next((key for key, label in options.items() if value == label), "cpu")
+            previous = self.settings.get("torch_device_preference", "gpu")
+
+            def restore_selection():
+                self.seg_pref.set(options.get(previous, options["cpu"]))
+
+            if pref == "gpu":
                 status = env_setup.torch_status()
-                # Разрешаем включать GPU только если библиотеки CUDA успешно импортированы и работают!
+                # CUDA must have passed a real kernel check before selection.
                 if not status.get("cuda_available") or not status.get("cuda_kernel_ok"):
                     gpu = env_setup.detect_gpu()
                     if gpu.get("vendor") != "nvidia":
@@ -605,20 +614,53 @@ class EnvSettingsWindow(ctk.CTkToplevel):
                             "Для включения GPU-ускорения (CUDA) необходимо сначала установить совместимые библиотеки CUDA.\n\nПожалуйста, нажмите кнопку «Проверить и установить GPU-ускорение (CUDA)» ниже, чтобы запустить установку.",
                             parent=self,
                         )
-                    # Возвращаем переключатель в положение CPU
-                    self.seg_pref.set(t("opt_pref_cpu"))
+                    restore_selection()
                     return
 
-            pref = "gpu" if value == t("opt_pref_gpu") else "cpu"
+            if pref == "mps":
+                try:
+                    from engine.tts.device import mps_available
+
+                    available = mps_available()
+                except Exception:
+                    available = False
+                if not available:
+                    mb.showerror(t("update_error_title"), t("msg_mps_unavailable"), parent=self)
+                    restore_selection()
+                    return
+
+            restart_needed = previous != pref and "mps" in (previous, pref)
+            if restart_needed and not mb.askyesno(
+                t("update_title"), t("msg_mps_restart_confirm"), parent=self
+            ):
+                restore_selection()
+                return
+
             self.settings["torch_device_preference"] = pref
-            save_settings(self.settings)
+            if not save_settings(self.settings):
+                self.settings["torch_device_preference"] = previous
+                restore_selection()
+                mb.showerror(
+                    t("update_error_title"), t("msg_device_preference_save_failed"), parent=self
+                )
+                return
             print(f"[Torch Setup UI] Сохранен предпочитаемый режим: {pref}")
+            if restart_needed:
+                try:
+                    from engine.updater import restart
+
+                    restart()
+                except Exception as exc:
+                    self.settings["torch_device_preference"] = previous
+                    save_settings(self.settings)
+                    restore_selection()
+                    mb.showerror(t("update_error_title"), str(exc), parent=self)
 
         self.seg_pref = ctk.CTkSegmentedButton(
-            sec_accel, values=[t("opt_pref_gpu"), t("opt_pref_cpu")], command=on_pref_changed
+            sec_accel, values=list(options.values()), command=on_pref_changed
         )
         self.seg_pref.pack(anchor="w", padx=15, pady=(2, 10), fill="x")
-        self.seg_pref.set(t("opt_pref_gpu") if pref_val == "gpu" else t("opt_pref_cpu"))
+        self.seg_pref.set(options.get(pref_val, options["cpu"]))
 
         # Кнопки установки stacked вертикально во избежание обрезки текста!
         self.btn_gpu = ctk.CTkButton(
