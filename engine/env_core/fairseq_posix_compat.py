@@ -1,7 +1,7 @@
 """Narrow compatibility fix for unmodified fairseq 0.12.2 under Python 3.11.
 
 The original POSIX release contains dataclass instances as defaults, rejected
-by Python 3.11. Only the two exact upstream source files are accepted; this
+by Python 3.11. Only the exact upstream source files are accepted; this
 never modifies Python's dataclasses globally or arbitrary installed code.
 """
 
@@ -32,13 +32,30 @@ def _pairs(names):
     )
 
 
-# SHA-256 values refer to the two files from the PyPI fairseq-0.12.2 source
+# SHA-256 values refer to files from the PyPI fairseq-0.12.2 source
 # release and the exact result of the transformations, respectively.
 _PATCHES = {
     "dataclass/configs.py": (
         "3bad79013565db4477ed859ce9778397588c9efaeb7eaaecee1911cc7409dde2",
         "9215fade9365eb5b86d669bd2dce0be950a00fd5d2870c6da1e7f38ab253e788",
         _pairs(_CONFIG_NAMES),
+    ),
+    "dataclass/initialize.py": (
+        "35bb8e50614902ad385e467fba4e251c7c5203fbd34398c1974a416c4ddc72d8",
+        "49163cc129e6c792080ab3b50096cf711edd7eb5d86c5e86c20a66dc2a26be02",
+        (
+            (
+                b"import logging\n",
+                b"import logging\nfrom dataclasses import MISSING as DATACLASS_MISSING\n",
+            ),
+            (
+                b"        v = FairseqConfig.__dataclass_fields__[k].default\n",
+                b"        config_field = FairseqConfig.__dataclass_fields__[k]\n"
+                b"        v = config_field.default\n"
+                b"        if v is DATACLASS_MISSING and config_field.default_factory is not DATACLASS_MISSING:\n"
+                b"            v = config_field.default_factory()\n",
+            ),
+        ),
     ),
     "models/transformer/transformer_config.py": (
         "2a8c6eab00c3ac2d03896970ef13c68bf5b0ce454d756dfa04f7211b22fcb0be",
