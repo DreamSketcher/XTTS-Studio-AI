@@ -23,6 +23,7 @@ ROOT_FILES = {
     "generate_version_manifest.py",
     "gui.py",
     "i18n.py",
+    "icon.ico",
     "pyproject.toml",
     "requirements.txt",
     "update_manifest_public.pem",
