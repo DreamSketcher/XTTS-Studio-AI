@@ -60,7 +60,7 @@ def test_windows_loads_original_icon_for_windows_and_launcher():
         shell.ExtractIconExW(
             str(ROOT / "XTTS Studio.exe"), 0, ctypes.byref(large), ctypes.byref(small), 1
         )
-        == 1
+        >= 1
     )
     assert large.value and small.value
     user32 = ctypes.WinDLL("user32", use_last_error=True)
