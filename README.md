@@ -32,8 +32,8 @@ support is **experimental**, not a packaged or signed release. CI exercises CPU
 first installation, real XTTS synthesis and isolated RVC conversion with synthetic
 fixtures, plus WAV/MP3 export; this is not a guarantee for every machine or voice.
 GUI creation is also tested on macOS and on Linux under Xvfb. Hardware
-acceleration is not certified: the experimental Apple MPS test currently fails
-on a complex-dtype operation, and NVIDIA CUDA has not been tested here.
+acceleration is not certified: a test-only Apple MPS workaround passed a synthetic
+smoke test, but is not enabled in the application; NVIDIA CUDA has not been tested here.
 
 For a trial, use a writable checkout, Python 3.11 with `pip` and `tkinter`, and
 install system FFmpeg/ffprobe and libsndfile (for example via your Linux package
