@@ -13,6 +13,8 @@ on:
       - 'engine/ffmpeg_setup.py'
       - 'engine/rvc_*.py'
       - 'engine/env_core/rvc_setup.py'
+      - 'engine/env_core/fairseq_posix_compat.py'
+      - 'test/test_fairseq_posix_compat.py'
       - 'tools/ci_rvc_isolated_windows.py'
       - 'tools/ci_rvc_inference.py'
       - 'requirements.txt'
@@ -44,7 +46,7 @@ jobs:
       - run: python -m pip install pytest numpy soundfile pydub num2words langdetect
       - name: Test platform resolution and real WAV/MP3 export
         run: |
-          python -m pytest -q test/test_audio_tools.py test/test_posix_icon.py
+          python -m pytest -q test/test_audio_tools.py test/test_posix_icon.py test/test_fairseq_posix_compat.py
           python tools/ci_posix_audio.py
         env:
           PYTHONPATH: .

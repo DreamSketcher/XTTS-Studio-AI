@@ -930,6 +930,14 @@ def _install_rvc(progress_cb=None, site_packages=None) -> dict:
     else:
         emit("✅ PyYAML восстановлен.")
 
+    # POSIX fairseq 0.12.2 uses mutable dataclass defaults rejected by
+    # Python 3.11. Apply a narrowly hash-verified fix only inside this stage.
+    if sys.platform != "win32" and sys.version_info[:2] == (3, 11):
+        from engine.env_core.fairseq_posix_compat import patch_fairseq
+
+        count = patch_fairseq(site_packages)
+        emit(f"Проверено исправление совместимости fairseq с Python 3.11: файлов {count}.")
+
     # ── Проверка импорта с АВТО-ЛЕЧЕНИЕМ недостающих модулей ──
     # rvc_python тянет глубокое дерево зависимостей (fairseq → sacrebleu →
     # portalocker и т.д.). Если на каком-то уровне не хватает модуля, вместо
