@@ -47,6 +47,8 @@ with tempfile.TemporaryDirectory(prefix="xtts-real-synthesis-") as folder:
     )
     # Keep all generated assets in CI's temporary directory.
     tts.BASE_DIR = str(root)
+    tts.ref_processor.backup_dir = root / "library"
+    tts.ref_processor.backup_dir.mkdir()
     tts.MODEL_DIR = str(model)
     tts.ensure_coqui_tos_agreed = lambda: None
     tts.detect_device = lambda: "cpu"

@@ -73,7 +73,16 @@ jobs:
         with:
           python-version: '3.11'
       - name: Build and verify the pinned CPU environment on macOS
-        run: python tools/ci_posix_first_run.py
+        shell: bash
+        run: |
+          set +e
+          python tools/ci_posix_first_run.py > mac-first-run.log 2>&1
+          code=$?
+          tail -n 100 mac-first-run.log
+          if [ "$code" -ne 0 ]; then
+            python -c 'from pathlib import Path; text=Path("mac-first-run.log").read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit "$code"
+          fi
         env:
           PYTHONPATH: .
   linux-isolated-rvc:

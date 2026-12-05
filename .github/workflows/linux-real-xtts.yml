@@ -18,7 +18,16 @@ jobs:
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y xvfb xauth ffmpeg libsndfile1 espeak
       - name: First install, GUI and real XTTS synthesis
-        run: python tools/ci_posix_first_run.py
+        shell: bash
+        run: |
+          set +e
+          python tools/ci_posix_first_run.py > linux-xtts.log 2>&1
+          code=$?
+          tail -n 100 linux-xtts.log
+          if [ "$code" -ne 0 ]; then
+            python -c 'from pathlib import Path; text=Path("linux-xtts.log").read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit "$code"
+          fi
         env:
           PYTHONPATH: .
           XTTS_CI_REAL_SYNTHESIS: '1'
