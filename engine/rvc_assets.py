@@ -112,8 +112,35 @@ def missing_files(directory, control=None, progress_cb=None):
     return missing
 
 
-def require_assets(directory):
-    missing = missing_files(directory)
+def require_assets(directory, progress_cb=None):
+    if progress_cb is None:
+        missing = missing_files(directory)
+    else:
+        import time
+
+        root = Path(directory) / "base_model"
+        missing = []
+        for name, size, digest in FILES:
+            path = root / name
+            start = time.monotonic()
+            try:
+                actual_size = path.stat().st_size
+            except OSError:
+                actual_size = None
+            progress_cb(
+                {"stage": "verify", "file": name, "size": actual_size, "expected_size": size}
+            )
+            valid = _valid(path, size, digest)
+            progress_cb(
+                {
+                    "stage": "verified",
+                    "file": name,
+                    "valid": valid,
+                    "elapsed": time.monotonic() - start,
+                }
+            )
+            if not valid:
+                missing.append(name)
     if missing:
         raise RuntimeError(
             "Вспомогательные файлы RVC отсутствуют или повреждены: "

@@ -311,7 +311,7 @@ class RVCNotAvailableError(Exception):
 _RVC_CONSTRUCTION_LOCK = threading.Lock()
 
 
-def _create_verified_rvc_engine(infer_module, device):
+def _create_verified_rvc_engine(infer_module, device, *, asset_progress=None):
     """Override the upstream implicit downloader only during construction.
 
     rvc-python 0.1.5 calls the module-level hook with its package directory.
@@ -335,7 +335,10 @@ def _create_verified_rvc_engine(infer_module, device):
         def verify_only(requested):
             if os.path.realpath(requested) != str(package):
                 raise RuntimeError("Каталог вспомогательных файлов RVC неожиданно изменился")
-            rvc_assets.require_assets(directory)
+            if asset_progress is None:
+                rvc_assets.require_assets(directory)
+            else:
+                rvc_assets.require_assets(directory, progress_cb=asset_progress)
 
         infer_module.download_rvc_models = verify_only
         try:
@@ -348,7 +351,7 @@ def _create_verified_rvc_engine(infer_module, device):
             infer_module.download_rvc_models = original
 
 
-def _run_traced_rvc_worker(cmd, *, env, cwd, trace_id, timeout=1800):
+def _run_traced_rvc_worker(cmd, *, env, cwd, trace_id, timeout=1800, heartbeat_interval=15):
     """Forward only opt-in diagnostic lines while draining both child pipes.
 
     Bounded tails retain error details without allowing verbose libraries to
@@ -380,10 +383,20 @@ def _run_traced_rvc_worker(cmd, *, env, cwd, trace_id, timeout=1800):
         threading.Thread(target=reader, args=(name, stream), daemon=True).start()
     tails = {"stdout": "", "stderr": ""}
     finished = set()
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
+    next_heartbeat = started + heartbeat_interval
+    diagnostic_emit("RVC worker started", f"id={trace_id}; pid={proc.pid}; timeout={timeout}s")
     try:
         while len(finished) < 2:
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            if now >= next_heartbeat:
+                diagnostic_emit(
+                    "RVC worker waiting",
+                    f"id={trace_id}; pid={proc.pid}; elapsed={now - started:.1f}s; running={proc.poll() is None}",
+                )
+                next_heartbeat = now + heartbeat_interval
+            remaining = deadline - now
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(cmd, timeout)
             try:
@@ -646,11 +659,45 @@ class RVCPostProcessor:
             diagnostic_emit(
                 "RVC import", f"id={trace_id}; module={getattr(rvc_infer, '__file__', None)!r}; ok"
             )
+            if tracing:
+                for name in (
+                    "numpy",
+                    "torch",
+                    "torchaudio",
+                    "fairseq",
+                    "librosa",
+                    "soundfile",
+                    "scipy",
+                ):
+                    module = sys.modules.get(name)
+                    if module is not None:
+                        diagnostic_emit(
+                            "RVC dependency",
+                            f"id={trace_id}; name={name}; version={getattr(module, '__version__', None)!r}; file={getattr(module, '__file__', None)!r}",
+                        )
+                torch = sys.modules.get("torch")
+                if torch is not None:
+                    diagnostic_emit(
+                        "RVC torch build",
+                        f"id={trace_id}; cuda_build={getattr(getattr(torch, 'version', None), 'cuda', None)!r}; requested_device={self.device!r}",
+                    )
             diagnostic_emit(
                 "RVC assets", f"id={trace_id}; checking pinned auxiliary weights and initializing"
             )
+            trace_stream = sys.stdout
+
+            def asset_progress(event):
+                diagnostic_emit(
+                    "RVC asset verification", f"id={trace_id}; {event}", stream=trace_stream
+                )
+
             with _quiet_rvc_console():
-                rvc_engine = _create_verified_rvc_engine(rvc_infer, self.device)
+                if tracing:
+                    rvc_engine = _create_verified_rvc_engine(
+                        rvc_infer, self.device, asset_progress=asset_progress
+                    )
+                else:
+                    rvc_engine = _create_verified_rvc_engine(rvc_infer, self.device)
             diagnostic_emit("RVC assets", f"id={trace_id}; verified; loading model")
             with _quiet_rvc_console():
                 rvc_engine.load_model(

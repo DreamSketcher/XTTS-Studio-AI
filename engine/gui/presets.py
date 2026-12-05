@@ -970,6 +970,10 @@ def open_quality_settings(preset_name):
             return reference_path, None
 
     def _on_parameter_preview_player_state(playing):
+        diagnostic_emit(
+            "RVC preview playback state",
+            f"id={parameter_preview_state.get('trace_id')!r}; playing={bool(playing)}; path={parameter_preview_state.get('path')!r}",
+        )
         parameter_preview_state["playing"] = bool(playing)
         if not playing:
             parameter_preview_state["path"] = None
@@ -982,9 +986,20 @@ def open_quality_settings(preset_name):
                     set_status, t("status_rvc_parameter_preview_playing", params["rvc_model"].get())
                 )
 
-    def _play_parameter_preview(path):
+    def _play_parameter_preview(path, trace_id=""):
         try:
             from engine.gui import player as shared_player
+
+            size = os.path.getsize(path) if os.path.isfile(path) else None
+            mixer = None
+            try:
+                mixer = shared_player.pygame.mixer.get_init() if shared_player.PYGAME_OK else None
+            except Exception:
+                pass
+            diagnostic_emit(
+                "RVC preview playback request",
+                f"id={trace_id}; path={path!r}; size={size}; pygame_available={shared_player.PYGAME_OK}; mixer={mixer!r}",
+            )
 
             parameter_preview_state["play_token"] += 1
             play_token = parameter_preview_state["play_token"]
@@ -999,16 +1014,24 @@ def open_quality_settings(preset_name):
                             else None
                         ),
                     )
-                except Exception:
-                    pass
+                except Exception as error:
+                    diagnostic_emit(
+                        "RVC preview playback callback failed", f"id={trace_id}", error=error
+                    )
 
             parameter_preview_state["path"] = path
-            shared_player.play_rvc_preview(
+            parameter_preview_state["trace_id"] = trace_id
+            started = shared_player.play_rvc_preview(
                 path,
                 on_state_change=on_state_change,
             )
+            diagnostic_emit(
+                "RVC preview playback dispatched", f"id={trace_id}; started={started!r}"
+            )
         except Exception as error:
-            diagnostic_emit("RVC preview playback failed", f"path={path!r}", error=error)
+            diagnostic_emit(
+                "RVC preview playback failed", f"id={trace_id}; path={path!r}", error=error
+            )
             parameter_preview_state["playing"] = False
             parameter_preview_state["path"] = None
             _update_parameter_preview_button()
@@ -1017,8 +1040,13 @@ def open_quality_settings(preset_name):
                 t("status_rvc_parameter_preview_failed", error),
             )
 
-    def _finish_parameter_preview(token, request, ok, error=None):
+    def _finish_parameter_preview(token, request, ok, error=None, trace_id=""):
+        diagnostic_emit(
+            "RVC preview UI completion",
+            f"id={trace_id}; token={token}; current_token={parameter_preview_state['token']}; ok={ok}; error={error!r}",
+        )
         if token != parameter_preview_state["token"]:
+            diagnostic_emit("RVC preview ignored", f"id={trace_id}; reason=obsolete-token")
             return
         parameter_preview_state["loading"] = False
         _update_parameter_preview_button()
@@ -1029,17 +1057,24 @@ def open_quality_settings(preset_name):
             )
             return
 
-        current_request, _reason = _build_parameter_preview_request()
-        if current_request is None or current_request["fingerprint"] != request["fingerprint"]:
-            _safe_call(set_status, t("status_rvc_parameter_preview_stale"))
-            return
-        _play_parameter_preview(request["cache_path"])
+        try:
+            current_request, reason = _build_parameter_preview_request()
+            if current_request is None or current_request["fingerprint"] != request["fingerprint"]:
+                diagnostic_emit(
+                    "RVC preview ignored",
+                    f"id={trace_id}; reason=selection-changed; missing={reason!r}",
+                )
+                _safe_call(set_status, t("status_rvc_parameter_preview_stale"))
+                return
+            _play_parameter_preview(request["cache_path"], trace_id)
+        except Exception as error:
+            diagnostic_emit("RVC preview UI completion failed", f"id={trace_id}", error=error)
+            _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
 
-    def _start_parameter_preview_render(request):
+    def _start_parameter_preview_render(request, trace_id):
         parameter_preview_state["loading"] = True
         parameter_preview_state["token"] += 1
         token = parameter_preview_state["token"]
-        trace_id = uuid.uuid4().hex[:12]
         diagnostic_emit(
             "RVC preview requested",
             f"id={trace_id}; model={request['model_name']!r}; reference={request['reference_path']!r}",
@@ -1085,10 +1120,14 @@ def open_quality_settings(preset_name):
             try:
                 win.after(
                     0,
-                    lambda: _finish_parameter_preview(token, request, ok, error),
+                    lambda: _finish_parameter_preview(token, request, ok, error, trace_id),
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostic_emit(
+                    "RVC preview UI dispatch failed",
+                    f"id={trace_id}; window may be closed",
+                    error=exc,
+                )
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1136,7 +1175,13 @@ def open_quality_settings(preset_name):
         _play_parameter_preview(source_cache)
 
     def _toggle_parameter_preview():
+        trace_id = uuid.uuid4().hex[:12]
+        diagnostic_emit(
+            "RVC preview B button",
+            f"id={trace_id}; loading={parameter_preview_state['loading']}; playing={parameter_preview_state['playing']}",
+        )
         if parameter_preview_state["loading"]:
+            diagnostic_emit("RVC preview ignored", f"id={trace_id}; reason=already-loading")
             return
         if parameter_preview_state["playing"]:
             was_source = str(parameter_preview_state.get("path") or "").endswith(".source.wav")
@@ -1153,7 +1198,7 @@ def open_quality_settings(preset_name):
 
         request, reason = _build_parameter_preview_request()
         if request is None:
-            diagnostic_emit("RVC preview unavailable", f"reason={reason}")
+            diagnostic_emit("RVC preview unavailable", f"id={trace_id}; reason={reason}")
             key = (
                 "status_rvc_parameter_preview_no_reference"
                 if reason == "reference"
@@ -1166,13 +1211,17 @@ def open_quality_settings(preset_name):
             cached_ready = os.path.isfile(cache_path) and os.path.getsize(cache_path) > 44
         except Exception:
             cached_ready = False
+        diagnostic_emit(
+            "RVC preview cache",
+            f"id={trace_id}; path={cache_path!r}; hit={cached_ready}; fingerprint={request['fingerprint'][:16]}",
+        )
         if cached_ready:
             diagnostic_emit(
                 "RVC preview cache hit", f"model={request['model_name']!r}; path={cache_path!r}"
             )
-            _play_parameter_preview(cache_path)
+            _play_parameter_preview(cache_path, trace_id)
             return
-        _start_parameter_preview_render(request)
+        _start_parameter_preview_render(request, trace_id)
 
     def _on_parameter_preview_setting_changed(*_args):
         if parameter_preview_state["playing"]:

@@ -206,3 +206,33 @@ def test_advanced_options_reach_preview_processor(tmp_path):
         0.7,
         1,
     )
+
+
+def test_traced_worker_emits_heartbeat_while_silent(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(rvc_pipeline, "diagnostic_emit", lambda *a, **kw: seen.append((a, kw)))
+    result = rvc_pipeline._run_traced_rvc_worker(
+        [sys.executable, "-u", "-c", "import time; time.sleep(0.35)"],
+        env=os.environ.copy(),
+        cwd=str(tmp_path),
+        trace_id="heartbeat",
+        timeout=5,
+        heartbeat_interval=0.1,
+    )
+    assert result.returncode == 0
+    assert any(a[0] == "RVC worker started" and "pid=" in a[1] for a, _ in seen)
+    assert any(a[0] == "RVC worker waiting" and "heartbeat" in a[1] for a, _ in seen)
+
+
+def test_diagnostics_stream_is_opt_in_and_redacts_url(monkeypatch):
+    from engine import diagnostics
+    import io
+
+    capture = io.StringIO()
+    monkeypatch.setattr(diagnostics, "enabled", lambda: False)
+    diagnostics.emit("step", "https://example.org/file?token=SECRET", stream=capture)
+    assert capture.getvalue() == ""
+    monkeypatch.setattr(diagnostics, "enabled", lambda: True)
+    diagnostics.emit("step", "https://example.org/file?token=SECRET", stream=capture)
+    assert "[redacted]" in capture.getvalue()
+    assert "SECRET" not in capture.getvalue()

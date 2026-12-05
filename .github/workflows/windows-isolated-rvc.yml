@@ -7,6 +7,13 @@ on:
       - 'engine/rvc_worker.py'
       - 'engine/rvc_pipeline.py'
       - 'engine/rvc_assets.py'
+      - 'engine/diagnostics.py'
+      - 'engine/rvc_preview.py'
+      - 'engine/gui/presets.py'
+      - 'engine/gui/player.py'
+      - 'engine/gui/console.py'
+      - 'engine/rvc_catalog/**'
+      - 'tools/ci_rvc_preview_gui_windows.py'
       - 'tools/ci_rvc_isolated_windows.py'
       - '.github/workflows/windows-isolated-rvc.yml'
   workflow_dispatch:
@@ -32,3 +39,20 @@ jobs:
             Write-Host "::error::$encoded"
             exit $code
           }
+      - name: Install GUI preview dependencies
+        run: python -m pip install numpy soundfile pydub num2words langdetect pygame customtkinter tkinterdnd2
+      - name: Exercise real GUI preview, cache, player and worker failure
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Get-Location).Path
+          $env:PYTHONUTF8 = "1"
+          python tools/ci_rvc_preview_gui_windows.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload synthetic preview diagnostic trace
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rvc-preview-synthetic-trace
+          path: rvc-preview-ci-trace.log
+          if-no-files-found: ignore
+          retention-days: 7

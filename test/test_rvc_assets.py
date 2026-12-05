@@ -151,3 +151,21 @@ def test_isolated_never_links_unverified_or_overwrites_existing_assets(
     assert not (target / "one.pt").exists()
     assert (target / "two.onnx").read_bytes() == b"existing"
     assert (shared / "one.pt").read_bytes() == b"wrong"
+
+
+def test_require_assets_reports_each_hash_and_rejects_corrupt(assets, tmp_path, monkeypatch):
+    from engine import rvc_assets
+
+    folder = tmp_path / "base_model"
+    folder.mkdir()
+    for name, data in assets.items():
+        (folder / name).write_bytes(data)
+    events = []
+    rvc_assets.require_assets(tmp_path, progress_cb=events.append)
+    assert [e["stage"] for e in events] == ["verify", "verified", "verify", "verified"]
+    assert all(event["valid"] for event in events if event["stage"] == "verified")
+    (folder / "one.pt").write_bytes(b"invalid")
+    events.clear()
+    with pytest.raises(RuntimeError, match="one.pt"):
+        rvc_assets.require_assets(tmp_path, progress_cb=events.append)
+    assert any(e.get("file") == "one.pt" and e.get("valid") is False for e in events)

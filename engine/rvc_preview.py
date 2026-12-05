@@ -3,7 +3,18 @@
 import os
 import shutil
 import time
-from engine.diagnostics import emit as diagnostic_emit
+from engine.diagnostics import emit as diagnostic_emit, enabled as diagnostics_enabled
+
+
+def _audio_description(path):
+    """Metadata only: do not put samples or speech text in diagnostics."""
+    try:
+        import soundfile as sf
+
+        info = sf.info(path)
+        return f"bytes={os.path.getsize(path)}; rate={info.samplerate}; channels={info.channels}; frames={info.frames}; format={info.format}; subtype={info.subtype}"
+    except Exception as error:
+        return f"metadata_unavailable={type(error).__name__}: {error}"
 
 
 def render_parameter_preview(request, processor, prepare_source, prune_cache, trace_id):
@@ -44,8 +55,16 @@ def render_parameter_preview(request, processor, prepare_source, prune_cache, tr
         )
         if not os.path.isfile(part_path) or os.path.getsize(part_path) == 0:
             raise RuntimeError("RVC preview output was not created")
+        if diagnostics_enabled():
+            diagnostic_emit(
+                "RVC preview output metadata", f"id={trace_id}; {_audio_description(part_path)}"
+            )
         os.replace(source_part, source_cache)
         os.replace(part_path, request["cache_path"])
+        diagnostic_emit(
+            "RVC preview published",
+            f"id={trace_id}; output={request['cache_path']!r}; source={source_cache!r}",
+        )
         prune_cache(request["model_name"], keep=6)
         diagnostic_emit(
             "RVC preview complete", f"id={trace_id}; elapsed={time.monotonic() - started:.2f}s"

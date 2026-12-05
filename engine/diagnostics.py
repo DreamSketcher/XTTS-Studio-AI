@@ -21,7 +21,7 @@ def _redact_url_queries(text):
     return re.sub(r"(https?://[^\s?#]+)[?#][^\s]*", r"\1?[redacted]", text)
 
 
-def emit(stage, detail="", *, error=None):
+def emit(stage, detail="", *, error=None, stream=None):
     if not enabled():
         return
     try:
@@ -29,8 +29,9 @@ def emit(stage, detail="", *, error=None):
         message = f"[Диагностика {stamp}] {stage}: {detail}\n"
         if error is not None:
             message += "".join(traceback.format_exception(type(error), error, error.__traceback__))
-        sys.stdout.write(_redact_url_queries(message))
-        sys.stdout.flush()
+        target = stream if stream is not None else sys.stdout
+        target.write(_redact_url_queries(message))
+        target.flush()
     except Exception:
         # Diagnostic failures must never interrupt the application.
         pass
