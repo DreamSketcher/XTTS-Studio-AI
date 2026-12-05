@@ -45,7 +45,7 @@ checkout in a desktop session. The first-run prompt asks before installing pinne
 packages into `python/xtts_env`; allow several gigabytes and an internet connection.
 XTTS model download and its license consent are separate. RVC is optional and
 can use its own environment. Back up your data before trying experimental builds.
-Do not reuse a Windows environment directory on another OS.
+The Windows release updater is disabled on Linux and macOS until a compatible signed channel exists. Do not reuse a Windows environment directory on another OS.
 
 ---
 

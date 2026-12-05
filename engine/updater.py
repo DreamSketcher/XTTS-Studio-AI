@@ -179,6 +179,19 @@ def _version_lt(a: str, b: str) -> bool:
     return _version_gt(b, a)
 
 
+def _release_updates_supported(*, platform=None):
+    """The currently signed release channel contains only the Windows payload."""
+    return (sys.platform if platform is None else platform) == "win32"
+
+
+def _unsupported_release_message():
+    return (
+        "Автообновление пока доступно только для Windows: подписанного "
+        "канала обновлений Linux/macOS ещё нет. Обновите исходники вручную "
+        "после резервного копирования пользовательских данных."
+    )
+
+
 def check_update() -> dict:
     """
     Возвращает:
@@ -193,6 +206,13 @@ def check_update() -> dict:
     в этом случае нужно предложить пользователю скачать установщик целиком.
     """
     local = get_local_version()
+    if not _release_updates_supported():
+        return {
+            "available": False,
+            "local": local,
+            "remote": None,
+            "error": _unsupported_release_message(),
+        }
     try:
         info = get_remote_version_info()
         remote = info.get("version", "0.0.0")
@@ -868,6 +888,9 @@ def apply_update(
     (dict с ключом "cancelled" или list/tuple с элементом [0]). Проверяется
     во время скачивания/проверки. Точка невозврата — backup+подмена.
     """
+    if not _release_updates_supported():
+        print(f"[Updater] {_unsupported_release_message()}")
+        return False
     sha256_map = sha256_map or {}
     removed_files = removed_files or []
     try:

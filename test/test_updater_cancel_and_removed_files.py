@@ -20,6 +20,7 @@ _urlopen_with_retry подменяется мок-объектом, все пу�
 Запуск:
     pytest test_updater_cancel_and_removed_files.py -v
 """
+
 import hashlib
 import io
 import json
@@ -43,6 +44,8 @@ class FakeResponse(io.BytesIO):
 @pytest.fixture
 def isolated_project(tmp_path, monkeypatch):
     """Подменяет все пути updater.py на временную директорию (как в test_updater.py)."""
+    # Exercise the Windows release protocol on any test host.
+    monkeypatch.setattr(updater, "_release_updates_supported", lambda: True)
     base = tmp_path / "project"
     base.mkdir()
     (base / "json").mkdir(exist_ok=True)

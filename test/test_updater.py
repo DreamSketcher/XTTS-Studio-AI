@@ -15,6 +15,8 @@ def tmp_base_dir(tmp_path: Path, monkeypatch):
     base = tmp_path / "base"
     base.mkdir()
     (base / "json").mkdir(exist_ok=True)
+    # Exercise the Windows release protocol even when the test host is POSIX.
+    monkeypatch.setattr(upd, "_release_updates_supported", lambda: True)
     # Патчим все пути, которые зависят от BASE_DIR
     monkeypatch.setattr(upd, "BASE_DIR", str(base))
     monkeypatch.setattr(upd, "LOCAL_VERSION_PATH", str(base / "json" / "version.json"))
