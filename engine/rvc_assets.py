@@ -65,36 +65,58 @@ def _valid(path, size, expected, control=None):
 
 
 def reuse_shared_assets(directory, control=None, progress_cb=None):
-    """Link already verified shared weights when supported, without copying data.
+    """Reuse verified weights from the other selected stack via hardlinks only.
 
-    Failure to link (e.g. FAT or a different volume) is non-fatal; the normal
-    consented downloader can fetch any missing files instead. Existing files in
-    either environment are never modified or replaced here.
+    Existing files, symlinks and unverified data are never replaced. When the
+    filesystems don't support hardlinks the consented download remains available.
     """
     from engine import rvc_environment
 
-    if rvc_environment.mode() != "isolated" or rvc_environment.is_worker():
+    if rvc_environment.is_worker():
         return
     try:
-        source_dir = shared_package_dir() / "base_model"
+        if rvc_environment.mode() == "isolated":
+            source_dir = shared_package_dir() / "base_model"
+        else:
+            source_dir = rvc_environment.RVC_ASSETS / "base_model"
     except (ImportError, RuntimeError, ValueError):
         return
     target_dir = Path(directory) / "base_model"
+    if os.path.normcase(os.path.realpath(source_dir)) == os.path.normcase(
+        os.path.realpath(target_dir)
+    ):
+        return
     with installation("reuse RVC auxiliary weights"):
         for name, size, digest in FILES:
             if control:
                 control.checkpoint()
             src, dest = source_dir / name, target_dir / name
+            if progress_cb:
+                progress_cb(
+                    {"stage": "reuse_check", "file": name, "source": str(src), "target": str(dest)}
+                )
             if dest.exists() or src.is_symlink():
                 continue
-            if progress_cb:
-                progress_cb({"stage": "verify", "file": name})
             if not _valid(src, size, digest, control):
                 continue
             try:
                 target_dir.mkdir(parents=True, exist_ok=True)
                 os.link(src, dest)
-            except OSError:
+                if progress_cb:
+                    progress_cb(
+                        {"stage": "reused", "file": name, "source": str(src), "target": str(dest)}
+                    )
+            except OSError as error:
+                if progress_cb:
+                    progress_cb(
+                        {
+                            "stage": "reuse_failed",
+                            "file": name,
+                            "source": str(src),
+                            "target": str(dest),
+                            "error": str(error),
+                        }
+                    )
                 # Never fall back to an implicit copy; keep the original intact.
                 continue
 
@@ -105,9 +127,26 @@ def missing_files(directory, control=None, progress_cb=None):
     for name, size, digest in FILES:
         if control:
             control.checkpoint()
+        path = directory / name
         if progress_cb:
-            progress_cb({"stage": "verify", "file": name})
-        if not _valid(directory / name, size, digest, control):
+            try:
+                actual_size, stat_error = path.stat().st_size, None
+            except OSError as error:
+                actual_size, stat_error = None, f"{type(error).__name__}: {error}"
+            progress_cb(
+                {
+                    "stage": "verify",
+                    "file": name,
+                    "path": str(path),
+                    "size": actual_size,
+                    "expected_size": size,
+                    "stat_error": stat_error,
+                }
+            )
+        valid = _valid(path, size, digest, control)
+        if progress_cb:
+            progress_cb({"stage": "verified", "file": name, "path": str(path), "valid": valid})
+        if not valid:
             missing.append(name)
     return missing
 
@@ -125,10 +164,20 @@ def require_assets(directory, progress_cb=None):
             start = time.monotonic()
             try:
                 actual_size = path.stat().st_size
-            except OSError:
+            except OSError as error:
                 actual_size = None
+                stat_error = f"{type(error).__name__}: {error}"
+            else:
+                stat_error = None
             progress_cb(
-                {"stage": "verify", "file": name, "size": actual_size, "expected_size": size}
+                {
+                    "stage": "verify",
+                    "file": name,
+                    "path": str(path),
+                    "size": actual_size,
+                    "expected_size": size,
+                    "stat_error": stat_error,
+                }
             )
             valid = _valid(path, size, digest)
             progress_cb(
@@ -175,8 +224,10 @@ def prepare_assets(directory, control=None, progress_cb=None):
                         )
                     )
 
-            event("verify")
-            if not _valid(dest, size, digest, control):
+            event("verify", path=str(dest))
+            valid = _valid(dest, size, digest, control)
+            event("verified", path=str(dest), valid=valid)
+            if not valid:
                 part = directory / (name + ".part")
                 offset = part.stat().st_size if part.exists() else 0
                 event("resume" if offset else "start", offset)
@@ -202,4 +253,13 @@ def prepare_assets(directory, control=None, progress_cb=None):
                 os.replace(part, dest)
             done += size
             if progress_cb:
-                progress_cb(dict(stage="saved", file=name, overall_done=done, overall_total=TOTAL))
+                progress_cb(
+                    dict(
+                        stage="saved",
+                        file=name,
+                        path=str(dest),
+                        reused_existing=valid,
+                        overall_done=done,
+                        overall_total=TOTAL,
+                    )
+                )

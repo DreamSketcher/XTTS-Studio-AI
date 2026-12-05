@@ -431,3 +431,22 @@ def test_download_bundle_with_pth_named_url_is_still_extracted(tmp_rvc_dirs, mon
     assert rvc.download_model(entry)
     assert (tmp_rvc_dirs["rvc_dir"] / "voice.pth").read_bytes() == b"weights"
     assert (tmp_rvc_dirs["rvc_dir"] / "voice.index").read_bytes() == b"index"
+
+
+def test_saved_model_diagnostics_report_model_and_index_without_reading_them(tmp_path, monkeypatch):
+    from engine.rvc_catalog import downloader
+
+    model = tmp_path / "voice.pth"
+    index = tmp_path / "voice.index"
+    model.write_bytes(b"model")
+    index.write_bytes(b"index data")
+    seen = []
+    monkeypatch.setattr(downloader, "diagnostic_emit", lambda *args, **kwargs: seen.append(args))
+    downloader._diagnostic_saved_model(str(model))
+    assert "size=5" in seen[-1][1]
+    assert "index_exists=True" in seen[-1][1]
+    assert "index_size=10" in seen[-1][1]
+    index.unlink()
+    downloader._diagnostic_saved_model(str(model))
+    assert "index_exists=False" in seen[-1][1]
+    assert "index_size=None" in seen[-1][1]

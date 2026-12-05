@@ -9,27 +9,41 @@ from tkinter import messagebox, ttk
 from engine import rvc_assets
 from engine.resumable_download import DownloadControl
 from i18n import t
+from engine.diagnostics import emit as diagnostic_emit
 
 
-def _worker(events, control, directory, operation):
+def _worker(events, control, directory, operation, trace_id=""):
     # No Tk objects in this thread: their finalizers must run on the UI thread.
     try:
+        diagnostic_emit(
+            "RVC assets operation",
+            f"id={trace_id}; operation={operation}; directory={str(directory)!r}",
+        )
+
+        def progress(event):
+            if event.get("stage") not in ("download", "replay"):
+                diagnostic_emit("RVC assets progress", f"id={trace_id}; {event!r}")
+            events.put(("progress", event))
+
         if operation == "check":
-            rvc_assets.reuse_shared_assets(
-                directory, control, lambda e: events.put(("progress", e))
-            )
-            result = rvc_assets.missing_files(
-                directory, control, lambda e: events.put(("progress", e))
-            )
+            rvc_assets.reuse_shared_assets(directory, control, progress)
+            result = rvc_assets.missing_files(directory, control, progress)
         else:
-            rvc_assets.prepare_assets(directory, control, lambda e: events.put(("progress", e)))
+            rvc_assets.prepare_assets(directory, control, progress)
             result = []
+        diagnostic_emit(
+            "RVC assets operation complete",
+            f"id={trace_id}; operation={operation}; missing={result!r}",
+        )
         events.put(("done", (operation, result, None)))
     except Exception as exc:
+        diagnostic_emit(
+            "RVC assets operation failed", f"id={trace_id}; operation={operation}", error=exc
+        )
         events.put(("done", (operation, None, exc)))
 
 
-def ensure_rvc_assets(parent):
+def ensure_rvc_assets(parent, *, trace_id=""):
     try:
         directory = rvc_assets.package_dir()
     except Exception as error:
@@ -80,7 +94,7 @@ def ensure_rvc_assets(parent):
     def launch(operation):
         state["done"] = None
         state["worker"] = threading.Thread(
-            target=_worker, args=(events, control, directory, operation), daemon=True
+            target=_worker, args=(events, control, directory, operation, trace_id), daemon=True
         )
         state["worker"].start()
 
@@ -102,13 +116,10 @@ def ensure_rvc_assets(parent):
             elif not state["paused"] and not state["cancel"]:
                 name = value.get("file", "")
                 stage = value.get("stage")
-                label.configure(
-                    text=(
-                        t("rvc_assets_verifying", name)
-                        if stage == "verify"
-                        else t("rvc_assets_downloading", name)
-                    )
-                )
+                if stage in ("verify", "reuse_check"):
+                    label.configure(text=t("rvc_assets_verifying", name))
+                elif stage in ("start", "resume", "download"):
+                    label.configure(text=t("rvc_assets_downloading", name))
                 if stage == "replay":
                     label.configure(
                         text=t(
@@ -136,9 +147,13 @@ def ensure_rvc_assets(parent):
                 messagebox.showerror(t("rvc_assets_title"), str(error), parent=win)
                 close()
             elif operation == "check" and result:
-                if messagebox.askyesno(
+                consent = messagebox.askyesno(
                     t("rvc_assets_title"), t("rvc_assets_consent", ", ".join(result)), parent=win
-                ):
+                )
+                diagnostic_emit(
+                    "RVC assets consent", f"id={trace_id}; accepted={consent}; missing={result!r}"
+                )
+                if consent:
                     launch("download")
                     win.after(30, poll)
                 else:

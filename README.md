@@ -88,7 +88,7 @@ It also does not promise that every reference or RVC model will sound good. The 
 - adjust Index, Pitch shift, and f0 method;
 - clear preview cache and leftovers from interrupted downloads.
 
-In quality settings, **A** plays up to the first six seconds of the selected reference and **B** plays that same excerpt after RVC. This compares RVC processing, not a newly synthesized XTTS sample. Preview cache is limited to six variants per model. Protect, RMS mixing and pitch filtering are optional advanced controls with the previous defaults retained; in this RVC release the filter affects Harvest (3 enables a width-3 median filter, 0–2 disable it).
+In quality settings, **A** plays up to the first six seconds of the selected reference and **B** plays that same excerpt after RVC. This compares RVC processing, not a newly synthesized XTTS sample. Preview cache is limited to six variants per model. On a cache miss, B checks auxiliary weights separately from the voice model and asks consent before downloading missing files. Verified weights from the other RVC environment are reused with hardlinks when supported; otherwise the download is offered. Protect, RMS mixing and pitch filtering are optional advanced controls with the previous defaults retained; in this RVC release the filter affects Harvest (3 enables a width-3 median filter, 0–2 disable it).
 
 The console warns about possible clipping, silence, short chunks and abrupt direct joins. These checks are heuristic. The optional join-smoothing setting is off by default; when enabled, short edge fades are applied only to detected discontinuities at joins without pauses. Listen to the result: the feature preserves duration but may affect sound near a join.
 

@@ -1246,7 +1246,48 @@ def open_quality_settings(preset_name):
             )
             _play_parameter_preview(cache_path, trace_id)
             return
-        _start_parameter_preview_render(request, trace_id)
+        # Preview previously bypassed the generation preflight, so missing
+        # auxiliary weights could never prompt for consented preparation here.
+        parameter_preview_state["loading"] = True
+        _update_parameter_preview_button()
+        try:
+            from engine.gui.rvc_validation import confirm_rvc_selection
+
+            diagnostic_emit("RVC preview preflight", f"id={trace_id}; starting")
+            ready = confirm_rvc_selection(
+                {"rvc_enable": True, "rvc_model": request["model_name"]},
+                win,
+                models_dir=rvc_catalog.RVC_MODELS_DIR,
+                trace_id=trace_id,
+            )
+            diagnostic_emit("RVC preview preflight", f"id={trace_id}; ready={ready}")
+        except Exception as error:
+            diagnostic_emit("RVC preview preflight failed", f"id={trace_id}", error=error)
+            _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
+            return
+        finally:
+            parameter_preview_state["loading"] = False
+            _update_parameter_preview_button()
+        if not ready:
+            return
+        try:
+            if not win.winfo_exists():
+                diagnostic_emit(
+                    "RVC preview ignored", f"id={trace_id}; reason=window-closed-during-preflight"
+                )
+                return
+            current, reason = _build_parameter_preview_request()
+            if current is None or current["fingerprint"] != request["fingerprint"]:
+                diagnostic_emit(
+                    "RVC preview ignored",
+                    f"id={trace_id}; reason=selection-changed-during-preflight; missing={reason!r}",
+                )
+                _safe_call(set_status, t("status_rvc_parameter_preview_stale"))
+                return
+            _start_parameter_preview_render(request, trace_id)
+        except Exception as error:
+            diagnostic_emit("RVC preview start failed", f"id={trace_id}", error=error)
+            _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
 
     def _on_parameter_preview_setting_changed(*_args):
         if parameter_preview_state["playing"]:

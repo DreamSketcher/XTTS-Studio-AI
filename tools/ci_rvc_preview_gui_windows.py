@@ -171,6 +171,8 @@ with tempfile.TemporaryDirectory(prefix="rvc preview gui ", dir=Path.cwd()) as f
                     for stage in (
                         "RVC preview B button",
                         "RVC preview cache",
+                        "RVC preview preflight",
+                        "RVC assets operation complete",
                         "RVC worker started",
                         "RVC asset verification",
                         "RVC preview output metadata",

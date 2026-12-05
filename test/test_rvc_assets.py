@@ -169,3 +169,56 @@ def test_require_assets_reports_each_hash_and_rejects_corrupt(assets, tmp_path, 
     with pytest.raises(RuntimeError, match="one.pt"):
         rvc_assets.require_assets(tmp_path, progress_cb=events.append)
     assert any(e.get("file") == "one.pt" and e.get("valid") is False for e in events)
+
+
+def test_shared_reuses_verified_isolated_assets_without_download(assets, tmp_path, monkeypatch):
+    from engine import rvc_environment
+
+    isolated = tmp_path / "isolated"
+    src = isolated / "base_model"
+    src.mkdir(parents=True)
+    for name, data in assets.items():
+        (src / name).write_bytes(data)
+    target = tmp_path / "shared"
+    monkeypatch.setattr(rvc_environment, "RVC_ASSETS", isolated)
+    monkeypatch.setattr(rvc_environment, "mode", lambda: "shared")
+    monkeypatch.setattr(rvc_environment, "is_worker", lambda: False)
+    events = []
+    rvc_assets.reuse_shared_assets(target, progress_cb=events.append)
+    assert rvc_assets.missing_files(target) == []
+    assert all(os.path.samefile(src / name, target / "base_model" / name) for name in assets)
+    assert len([event for event in events if event["stage"] == "reused"]) == 2
+
+
+def test_shared_reuse_never_overwrites_or_copies_on_link_error(assets, tmp_path, monkeypatch):
+    from engine import rvc_environment
+
+    isolated = tmp_path / "isolated"
+    src = isolated / "base_model"
+    src.mkdir(parents=True)
+    for name, data in assets.items():
+        (src / name).write_bytes(data)
+    target = tmp_path / "shared" / "base_model"
+    target.mkdir(parents=True)
+    (target / "one.pt").write_bytes(b"existing")
+    monkeypatch.setattr(rvc_environment, "RVC_ASSETS", isolated)
+    monkeypatch.setattr(rvc_environment, "mode", lambda: "shared")
+    monkeypatch.setattr(rvc_environment, "is_worker", lambda: False)
+    monkeypatch.setattr(os, "link", lambda *a: (_ for _ in ()).throw(OSError("no hardlinks")))
+    events = []
+    rvc_assets.reuse_shared_assets(target.parent, progress_cb=events.append)
+    assert (target / "one.pt").read_bytes() == b"existing"
+    assert not (target / "two.onnx").exists()
+    assert any(
+        event["stage"] == "reuse_failed" and "no hardlinks" in event["error"] for event in events
+    )
+
+
+def test_require_assets_traces_full_path_and_missing_reason(assets, tmp_path):
+    events = []
+    with pytest.raises(RuntimeError):
+        rvc_assets.require_assets(tmp_path, progress_cb=events.append)
+    event = events[0]
+    assert event["path"] == str(tmp_path / "base_model" / "one.pt")
+    assert "FileNotFoundError" in event["stat_error"]
+    assert event["size"] is None

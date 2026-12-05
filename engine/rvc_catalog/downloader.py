@@ -265,6 +265,22 @@ def _is_pytorch_checkpoint_zip(path: str) -> bool:
     return False
 
 
+def _diagnostic_saved_model(path):
+    """Report presence/size without reading or deserializing the checkpoint."""
+    index = os.path.splitext(path)[0] + ".index"
+
+    def size(filename):
+        try:
+            return os.path.getsize(filename)
+        except OSError:
+            return None
+
+    diagnostic_emit(
+        "RVC download saved",
+        f"path={path!r}; exists={os.path.isfile(path)}; size={size(path)}; index_path={index!r}; index_exists={os.path.isfile(index)}; index_size={size(index)}",
+    )
+
+
 def download_model(entry: dict, progress_callback=None, cancelled_flag=None) -> bool:
     """
     Скачивает модель из каталога в models/rvc/. Поддерживает прямые URL (.pth/.zip),
@@ -342,18 +358,14 @@ def download_model(entry: dict, progress_callback=None, cancelled_flag=None) -> 
                 )
                 return False
             _pkg._save_local_model_metadata(entry, dest_pth)
-            diagnostic_emit(
-                "RVC download saved", f"path={dest_pth!r}; exists={os.path.isfile(dest_pth)}"
-            )
+            _diagnostic_saved_model(dest_pth)
             return True
         else:
             if os.path.exists(dest_pth):
                 os.remove(dest_pth)
             shutil.move(tmp, dest_pth)
             _pkg._save_local_model_metadata(entry, dest_pth)
-            diagnostic_emit(
-                "RVC download saved", f"path={dest_pth!r}; exists={os.path.isfile(dest_pth)}"
-            )
+            _diagnostic_saved_model(dest_pth)
             return True
     except Exception as e:
         diagnostic_emit("RVC finalization failed", f"target={dest_pth!r}", error=e)
