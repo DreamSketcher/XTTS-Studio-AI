@@ -33,7 +33,8 @@ print("REAL_NVIDIA_HARDWARE", gpu, flush=True)
 assert gpu.get("vendor") == "nvidia", gpu
 cap = gpu.get("compute_capability")
 assert cap and tuple(cap) < (10, 0), gpu
-assert torch_setup._parse_cuda_version(gpu.get("cuda_version")) >= (12, 1), gpu
+driver_cuda = torch_setup._parse_cuda_version(gpu.get("cuda_version"))
+assert driver_cuda and driver_cuda >= (12, 1), gpu
 
 # Exactly the application's install paths in a disposable copy, never the
 # runner's own Python environment or the original repository checkout.

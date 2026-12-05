@@ -1,10 +1,31 @@
 name: Linux NVIDIA GPU real inference (manual self-hosted)
 on:
   workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - '.github/workflows/linux-nvidia-gpu.yml'
+      - 'tools/ci_linux_cuda_real.py'
 permissions:
   contents: read
 jobs:
+  validate-harness:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          python -m pip install pytest
+          python -m compileall -q tools/ci_linux_cuda_real.py
+          python -m pytest -q test/test_environment_safety.py test/test_rvc_isolated.py
+        env:
+          PYTHONPATH: .
   real-nvidia:
+    if: github.event_name == 'workflow_dispatch'
     # A repo owner must provision a trusted, preferably ephemeral runner with
     # these labels. Never execute untrusted PR code on a self-hosted runner.
     runs-on: [self-hosted, linux, x64, nvidia-gpu]
