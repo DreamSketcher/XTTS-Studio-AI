@@ -25,6 +25,27 @@
 
 ---
 
+## Linux and macOS: experimental source setup
+
+The published portable application is still Windows-only. Linux and macOS source
+support is **experimental**, not a packaged or signed release. CI exercises CPU
+first installation, real XTTS synthesis and isolated RVC conversion with synthetic
+fixtures, plus WAV/MP3 export; this is not a guarantee for every machine or voice.
+Linux GUI creation is also tested under Xvfb. macOS GUI and hardware acceleration
+are still being validated. NVIDIA CUDA and Apple MPS are not certified here.
+
+For a trial, use a writable checkout, Python 3.11 with `pip` and `tkinter`, and
+install system FFmpeg/ffprobe and libsndfile (for example via your Linux package
+manager; on macOS FFmpeg can be installed with `brew install ffmpeg`). Confirm
+`python3.11 -m tkinter` opens a window, then run `python3.11 gui.py` from the
+checkout in a desktop session. The first-run prompt asks before installing pinned
+packages into `python/xtts_env`; allow several gigabytes and an internet connection.
+XTTS model download and its license consent are separate. RVC is optional and
+can use its own environment. Back up your data before trying experimental builds.
+Do not reuse a Windows environment directory on another OS.
+
+---
+
 ## What it is
 
 XTTS Studio runs XTTS v2 locally and provides the surrounding workflow that otherwise has to be assembled by hand:
