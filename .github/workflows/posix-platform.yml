@@ -4,6 +4,10 @@ on:
     branches: ['**']
     paths:
       - 'engine/audio_tools.py'
+      - 'engine/gui/window_icon.py'
+      - 'engine/gui/main_window.py'
+      - 'images/xtts-icon.png'
+      - 'test/test_posix_icon.py'
       - 'engine/tts/**'
       - 'engine/first_run.py'
       - 'engine/ffmpeg_setup.py'
@@ -40,7 +44,7 @@ jobs:
       - run: python -m pip install pytest numpy soundfile pydub num2words langdetect
       - name: Test platform resolution and real WAV/MP3 export
         run: |
-          python -m pytest -q test/test_audio_tools.py
+          python -m pytest -q test/test_audio_tools.py test/test_posix_icon.py
           python tools/ci_posix_audio.py
         env:
           PYTHONPATH: .
@@ -52,6 +56,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Install GUI test dependencies
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth ffmpeg libsndfile1
       - name: Build the real staged CPU environment on Linux
         run: python tools/ci_posix_first_run.py
         env:
@@ -72,7 +78,7 @@ jobs:
           code=$?
           tail -n 100 rvc-linux.log
           if [ "$code" -ne 0 ]; then
-            python -c 'from pathlib import Path; text="\n".join(Path("rvc-linux.log").read_text(errors="replace").splitlines()[-100:]); print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            python -c 'from pathlib import Path; text=Path("rvc-linux.log").read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
             exit "$code"
           fi
         env:

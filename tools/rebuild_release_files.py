@@ -24,6 +24,7 @@ ROOT_FILES = {
     "gui.py",
     "i18n.py",
     "icon.ico",
+    "images/xtts-icon.png",
     "pyproject.toml",
     "requirements.txt",
     "update_manifest_public.pem",

@@ -263,11 +263,9 @@ def create_main_window(startup_status: str = None):
         performance_overlay = None
 
     try:
-        import os as _os
+        from engine.gui.window_icon import apply_main_window_icon
 
-        if _os.path.isfile(ICON_PATH):
-            root.iconbitmap(default=ICON_PATH)
-            root.iconbitmap(ICON_PATH)
+        apply_main_window_icon(root, BASE_DIR)
     except Exception as e:
         print(f"[ICON ERROR] {e}")
     root.title("XTTS Studio AI")

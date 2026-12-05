@@ -5,6 +5,8 @@ or synthesize with a model. CI resources remain in a temporary directory.
 """
 
 import sys
+import subprocess
+import os
 import tempfile
 from pathlib import Path
 
@@ -23,3 +25,11 @@ with tempfile.TemporaryDirectory(prefix="xtts-posix-first-", dir=Path.cwd()) as 
     first_run.install_first_environment(progress_cb=lambda line: print(line, flush=True))
     assert (first_run.TARGET / "TTS" / "api.py").is_file()
     print("POSIX_FIRST_RUN_CPU_OK", flush=True)
+    if sys.platform.startswith("linux"):
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(first_run.TARGET), str(Path.cwd())]))
+        subprocess.run(
+            ["xvfb-run", "--auto-servernum", sys.executable, "tools/ci_posix_gui.py"],
+            env=env,
+            check=True,
+            timeout=120,
+        )
