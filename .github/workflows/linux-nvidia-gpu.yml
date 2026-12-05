@@ -1,0 +1,41 @@
+name: Linux NVIDIA GPU real inference (manual self-hosted)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-nvidia:
+    # A repo owner must provision a trusted, preferably ephemeral runner with
+    # these labels. Never execute untrusted PR code on a self-hosted runner.
+    runs-on: [self-hosted, linux, x64, nvidia-gpu]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run on a disposable source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v python3.11
+          command -v nvidia-smi
+          command -v ffmpeg
+          command -v espeak-ng || command -v espeak
+          scratch="$(mktemp -d "${RUNNER_TEMP}/xtts-gpu.XXXXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          mkdir "$scratch/source"
+          git archive HEAD | tar -xf - -C "$scratch/source"
+          python3.11 -m venv "$scratch/venv"
+          cd "$scratch/source"
+          export XTTS_CI_GPU_WORKSPACE=1 PYTHONPATH=.
+          set +e
+          "$scratch/venv/bin/python" tools/ci_linux_cuda_real.py > "$scratch/gpu.log" 2>&1
+          code=$?
+          tail -n 120 "$scratch/gpu.log"
+          if [ "$code" -ne 0 ]; then
+            "$scratch/venv/bin/python" -c 'from pathlib import Path; import sys; text=Path(sys.argv[1]).read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))' "$scratch/gpu.log"
+            exit "$code"
+          fi
+          # The worker must report CUDA, not merely the requested device.
+          grep -Eq "effective_device='cuda(:[0-9]+)?'" "$scratch/gpu.log"
+          grep -q 'REAL_LINUX_NVIDIA_XTTS_AND_ISOLATED_RVC_OK' "$scratch/gpu.log"

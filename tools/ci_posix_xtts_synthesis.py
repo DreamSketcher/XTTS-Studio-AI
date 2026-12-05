@@ -53,11 +53,20 @@ with tempfile.TemporaryDirectory(prefix="xtts-real-synthesis-") as folder:
     tts.MODEL_DIR = str(model)
     tts.ensure_coqui_tos_agreed = lambda: None
     device = os.environ.get("XTTS_CI_DEVICE", "cpu")
-    if device not in ("cpu", "mps"):
+    if device not in ("cpu", "mps", "cuda"):
         raise ValueError(f"Unsupported test device: {device}")
     if device == "mps":
         assert torch.backends.mps.is_available(), "MPS is unavailable on this runner"
-    tts.detect_device = lambda: device
+    if device == "cuda":
+        assert torch.cuda.is_available(), "CUDA unavailable: refusing CPU fallback"
+        assert torch.version.cuda == "12.1", torch.version.cuda
+        import engine.settings_store
+
+        engine.settings_store.load_settings = lambda: {"torch_device_preference": "gpu"}
+        assert tts.detect_device() == "cuda", "Application did not select CUDA"
+        torch.cuda.reset_peak_memory_stats()
+    else:
+        tts.detect_device = lambda: device
     if device == "mps" and os.environ.get("XTTS_CI_MPS_CPU_SPECTROGRAM") == "1":
         # Research-only workaround: keep the complex-valued spectrogram on CPU.
         # This is deliberately not enabled in production until fully validated.
@@ -91,4 +100,10 @@ with tempfile.TemporaryDirectory(prefix="xtts-real-synthesis-") as folder:
     audio, rate = sf.read(path)
     assert rate > 0 and len(audio) > rate // 10 and np.isfinite(audio).all()
     assert np.max(np.abs(audio)) > 1e-5
+    if device == "cuda":
+        model_device = next(tts.get_tts().synthesizer.tts_model.parameters()).device.type
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated()
+        assert model_device == "cuda" and peak > 0, (model_device, peak)
+        print("XTTS_CUDA_DEVICE_VERIFIED", model_device, "peak_bytes", peak, flush=True)
     print("POSIX_REAL_XTTS_SYNTHESIS_OK", device, len(audio), rate, flush=True)

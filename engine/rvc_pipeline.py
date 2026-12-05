@@ -376,6 +376,11 @@ def _create_verified_rvc_engine(infer_module, device, *, asset_progress=None):
             infer_module.download_rvc_models = original
 
 
+def _rvc_effective_device(engine):
+    """Report the device actually selected by the upstream RVC config."""
+    return getattr(getattr(engine, "config", None), "device", None)
+
+
 def _infer_file_with_upstream_errors(engine, input_path, output_path):
     """Unmask rvc-python's swallowed vc_single errors before scipy sees a tuple."""
     vc = getattr(engine, "vc", None)
@@ -743,6 +748,11 @@ class RVCPostProcessor:
                     )
                 else:
                     rvc_engine = _create_verified_rvc_engine(rvc_infer, self.device)
+            diagnostic_emit(
+                "RVC effective device",
+                f"id={trace_id}; requested={self.device!r}; "
+                f"effective_device={_rvc_effective_device(rvc_engine)!r}",
+            )
             diagnostic_emit("RVC assets", f"id={trace_id}; verified; loading model")
             with _quiet_rvc_console():
                 rvc_engine.load_model(

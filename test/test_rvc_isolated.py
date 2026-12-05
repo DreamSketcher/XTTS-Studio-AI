@@ -273,3 +273,13 @@ def test_rvc_gpu_request_keeps_upstream_configuration():
     engine = SimpleNamespace(config=config, vc=SimpleNamespace(config=config), device="cuda:0")
     _honor_cpu_device(engine, "cuda:0")
     assert engine.config is config and engine.vc.config is config
+
+
+def test_rvc_effective_device_diagnostics_reports_upstream_selection():
+    from engine.rvc_pipeline import _rvc_effective_device
+
+    assert (
+        _rvc_effective_device(SimpleNamespace(config=SimpleNamespace(device="cuda:0"))) == "cuda:0"
+    )
+    assert _rvc_effective_device(SimpleNamespace(config=SimpleNamespace(device="cpu"))) == "cpu"
+    assert _rvc_effective_device(SimpleNamespace()) is None

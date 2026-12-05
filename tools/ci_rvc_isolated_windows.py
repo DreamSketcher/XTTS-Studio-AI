@@ -15,6 +15,12 @@ if hasattr(sys.stdout, "reconfigure"):
 install_isolated(progress_cb=lambda line: print(line, flush=True), cancel_event=threading.Event())
 status = isolated_status()
 assert status["installed"], status
+if os.environ.get("XTTS_CI_RVC_DEVICE") == "cuda:0":
+    from engine.env_core.torch_setup import torch_status, _validate_torch_status
+
+    gpu_status = torch_status(str(rvc_environment.RVC_SITE))
+    _validate_torch_status(gpu_status, "cu121")
+    print("ISOLATED_RVC_CUDA_KERNEL_OK", gpu_status, flush=True)
 rvc_assets.prepare_assets(
     rvc_environment.RVC_ASSETS, progress_cb=lambda event: print(event, flush=True)
 )

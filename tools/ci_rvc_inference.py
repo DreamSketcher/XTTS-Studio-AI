@@ -32,6 +32,11 @@ config = [
     64,
     48000,
 ]
+device = os.environ.get("XTTS_CI_RVC_DEVICE", "cpu:0")
+if device == "cuda:0":
+    assert torch.cuda.is_available() and torch.version.cuda == "12.1", "CUDA unavailable"
+elif device != "cpu:0":
+    raise ValueError(f"Unsupported RVC test device: {device}")
 torch.manual_seed(0)
 torch.set_num_threads(2)
 with tempfile.TemporaryDirectory(prefix="rvc-inference-") as folder:
@@ -46,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix="rvc-inference-") as folder:
     x = np.arange(16000, dtype=np.float32) / 16000
     sf.write(source, 0.1 * np.sin(2 * np.pi * 220 * x), 16000)
     # The processor disables the library's own unverified downloader.
-    processor = RVCPostProcessor(models_dir=str(root), device="cpu:0")
+    processor = RVCPostProcessor(models_dir=str(root), device=device)
     processor.run_inference_via_lib(
         str(source),
         str(output),
@@ -59,4 +64,4 @@ with tempfile.TemporaryDirectory(prefix="rvc-inference-") as folder:
     )
     data, rate = sf.read(output)
     assert len(data) > 0 and np.isfinite(data).all() and rate == 48000
-    print("REAL_RVC_INFERENCE_WINDOWS_OK", flush=True)
+    print("REAL_RVC_INFERENCE_OK", device, flush=True)
