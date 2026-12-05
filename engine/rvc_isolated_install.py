@@ -114,7 +114,7 @@ def _seed(stage, variant):
 
 def isolated_status(site=None, *, cancel_event=None, progress_cb=None):
     site = Path(site or rvc_environment.RVC_SITE)
-    probe = r"""import sys,os,json
+    probe = r"""import sys,os,json,traceback
 root=os.path.realpath(sys.argv[1]); sys.path.insert(0,root)
 try:
  import numpy, torch, torchaudio, fairseq, rvc_python.infer, soundfile, scipy, av, librosa
@@ -123,6 +123,7 @@ try:
    raise RuntimeError(mod.__name__ + ' загружен не из отдельного окружения: ' + str(mod.__file__))
  print('RVC_ISOLATED_OK')
 except Exception as e:
+ traceback.print_exc(file=sys.stdout)
  print('RVC_ISOLATED_FAIL='+str(e)); sys.exit(1)
 """
     cmd = [
