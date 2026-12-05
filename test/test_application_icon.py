@@ -68,16 +68,29 @@ def test_windows_loads_original_icon_for_windows_and_launcher():
     user32.DestroyIcon(large)
     user32.DestroyIcon(small)
 
+    # Tk on Windows returns an empty string when querying iconbitmap even
+    # after success; inspect the real native window icon instead.
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+
+    def icons(window):
+        window.update()
+        hwnd = user32.GetParent(window.winfo_id())
+        assert hwnd
+        return tuple(user32.SendMessageW(hwnd, 0x007F, kind, 0) for kind in (0, 1))
+
     root = tk.Tk()
-    root.withdraw()
     try:
+        before = icons(root)
         # Same call as the main window, including default for child windows.
         root.iconbitmap(default=ICON_PATH)
-        root.iconbitmap(ICON_PATH)
-        assert os.path.normcase(root.iconbitmap()) == os.path.normcase(ICON_PATH)
+        after = icons(root)
+        assert any(after) and after != before, (before, after)
         child = tk.Toplevel(root)
-        child.iconbitmap(ICON_PATH)
-        assert os.path.normcase(child.iconbitmap()) == os.path.normcase(ICON_PATH)
+        child.update()
+        assert any(icons(child))
         child.destroy()
     finally:
         root.destroy()
