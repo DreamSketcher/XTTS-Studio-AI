@@ -1,0 +1,54 @@
+name: POSIX compatibility work in progress
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'engine/audio_tools.py'
+      - 'engine/tts/**'
+      - 'engine/first_run.py'
+      - 'engine/ffmpeg_setup.py'
+      - 'requirements.txt'
+      - 'test/test_audio_tools.py'
+      - 'tools/ci_posix_*.py'
+      - '.github/workflows/posix-platform.yml'
+  workflow_dispatch:
+jobs:
+  audio:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Linux audio tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libsndfile1
+      - name: Install macOS audio tools
+        if: runner.os == 'macOS'
+        run: |
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          command -v ffprobe
+      - run: python -m pip install pytest numpy soundfile pydub num2words langdetect
+      - name: Test platform resolution and real WAV/MP3 export
+        run: |
+          python -m pytest -q test/test_audio_tools.py
+          python tools/ci_posix_audio.py
+        env:
+          PYTHONPATH: .
+  linux-first-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build the real staged CPU environment on Linux
+        run: python tools/ci_posix_first_run.py
+        env:
+          PYTHONPATH: .

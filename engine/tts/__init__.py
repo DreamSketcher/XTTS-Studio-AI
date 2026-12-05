@@ -71,11 +71,11 @@ def path(*args):
 # FFMPEG
 # =========================
 FFMPEG_DIR = path("ffmpeg", "bin")
-os.environ["PATH"] = FFMPEG_DIR + os.pathsep + os.environ.get("PATH", "")
 
 if PYDUB_OK and AudioSegment is not None:
-    AudioSegment.converter = path("ffmpeg", "bin", "ffmpeg.exe")
-    AudioSegment.ffprobe = path("ffmpeg", "bin", "ffprobe.exe")
+    from engine.audio_tools import configure_pydub
+
+    configure_pydub(AudioSegment, BASE_DIR)
 
 # =========================
 # COMPONENTS
