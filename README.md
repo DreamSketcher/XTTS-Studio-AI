@@ -35,6 +35,8 @@ GUI creation is also tested on macOS and on Linux under Xvfb. Hardware
 acceleration is not certified: a test-only Apple MPS workaround passed a synthetic
 smoke test, but is not enabled in the application; NVIDIA CUDA has not been tested here.
 
+For CUDA test coverage and real GPU runner requirements, see [NVIDIA CI](docs/NVIDIA_CI.ru.md) (Russian).
+
 For a trial, use a writable checkout, Python 3.11 with `pip` and `tkinter`, and
 install system FFmpeg/ffprobe and libsndfile (for example via your Linux package
 manager; on macOS FFmpeg can be installed with `brew install ffmpeg`). Confirm
