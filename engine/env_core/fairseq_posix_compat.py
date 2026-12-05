@@ -37,8 +37,8 @@ def _pairs(names):
 _PATCHES = {
     "dataclass/configs.py": (
         "3bad79013565db4477ed859ce9778397588c9efaeb7eaaecee1911cc7409dde2",
-        "9215fade9365eb5b86d669bd2dce0be950a00fd5d2870c6da1e7f38ab253e788",
-        _pairs(_CONFIG_NAMES),
+        "9a8dd3bb76891db4ebc42fad1fe02fce412605135873eb695604242efde12bce",
+        _pairs(_CONFIG_NAMES) + ((b"metadata={help:", b'metadata={"help":'),),
     ),
     "dataclass/initialize.py": (
         "35bb8e50614902ad385e467fba4e251c7c5203fbd34398c1974a416c4ddc72d8",
