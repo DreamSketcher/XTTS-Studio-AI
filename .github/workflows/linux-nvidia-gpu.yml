@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/linux-nvidia-gpu.yml'
       - 'tools/ci_linux_cuda_real.py'
+      - 'test/test_cuda_ci_harness.py'
 permissions:
   contents: read
 jobs:
@@ -21,11 +22,14 @@ jobs:
       - run: |
           python -m pip install pytest
           python -m compileall -q tools/ci_linux_cuda_real.py
-          python -m pytest -q test/test_environment_safety.py test/test_rvc_isolated.py
+          python -m pytest -q test/test_environment_safety.py test/test_rvc_isolated.py test/test_cuda_ci_harness.py
         env:
           PYTHONPATH: .
   real-nvidia:
-    if: github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && vars.XTTS_RUN_GPU == 'true' &&
+       github.ref_name == vars.XTTS_GPU_TEST_BRANCH)
     # A repo owner must provision a trusted, preferably ephemeral runner with
     # these labels. Never execute untrusted PR code on a self-hosted runner.
     runs-on: [self-hosted, linux, x64, nvidia-gpu]
