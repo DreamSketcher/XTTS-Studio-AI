@@ -25,7 +25,9 @@ with tempfile.TemporaryDirectory(prefix="xtts-posix-first-", dir=Path.cwd()) as 
     first_run.install_first_environment(progress_cb=lambda line: print(line, flush=True))
     assert (first_run.TARGET / "TTS" / "api.py").is_file()
     print("POSIX_FIRST_RUN_CPU_OK", flush=True)
-    if sys.platform.startswith("linux") or sys.platform == "darwin":
+    if os.environ.get("XTTS_CI_SKIP_GUI") != "1" and (
+        sys.platform.startswith("linux") or sys.platform == "darwin"
+    ):
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(first_run.TARGET), str(Path.cwd())]))
         command = [sys.executable, "tools/ci_posix_gui.py"]
         if sys.platform.startswith("linux"):

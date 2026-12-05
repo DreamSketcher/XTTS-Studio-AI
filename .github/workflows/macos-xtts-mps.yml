@@ -1,0 +1,38 @@
+name: Experimental macOS MPS XTTS smoke
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - '.github/workflows/macos-xtts-mps.yml'
+      - 'tools/ci_posix_xtts_synthesis.py'
+jobs:
+  macos-mps:
+    runs-on: macos-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install audio tools
+        run: |
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          command -v espeak-ng >/dev/null || brew install espeak-ng
+      - name: Install CPU packages and test actual MPS synthesis with fallback
+        shell: bash
+        run: |
+          set +e
+          python tools/ci_posix_first_run.py > mps-xtts.log 2>&1
+          code=$?
+          tail -n 100 mps-xtts.log
+          if [ "$code" -ne 0 ]; then
+            python -c 'from pathlib import Path; text=Path("mps-xtts.log").read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit "$code"
+          fi
+        env:
+          PYTHONPATH: .
+          XTTS_CI_SKIP_GUI: '1'
+          XTTS_CI_REAL_SYNTHESIS: '1'
+          XTTS_CI_DEVICE: mps
+          PYTORCH_ENABLE_MPS_FALLBACK: '1'

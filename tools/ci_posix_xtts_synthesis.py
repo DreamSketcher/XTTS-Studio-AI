@@ -5,6 +5,7 @@ interactive consent gate only for this isolated test; it does not persist a
 user's consent or change the production gate.
 """
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -51,7 +52,12 @@ with tempfile.TemporaryDirectory(prefix="xtts-real-synthesis-") as folder:
     tts.ref_processor.backup_dir.mkdir()
     tts.MODEL_DIR = str(model)
     tts.ensure_coqui_tos_agreed = lambda: None
-    tts.detect_device = lambda: "cpu"
+    device = os.environ.get("XTTS_CI_DEVICE", "cpu")
+    if device not in ("cpu", "mps"):
+        raise ValueError(f"Unsupported test device: {device}")
+    if device == "mps":
+        assert torch.backends.mps.is_available(), "MPS is unavailable on this runner"
+    tts.detect_device = lambda: device
     torch.set_num_threads(2)
     output = root / "speech.wav"
     path = tts.run_tts(
@@ -64,4 +70,4 @@ with tempfile.TemporaryDirectory(prefix="xtts-real-synthesis-") as folder:
     audio, rate = sf.read(path)
     assert rate > 0 and len(audio) > rate // 10 and np.isfinite(audio).all()
     assert np.max(np.abs(audio)) > 1e-5
-    print("POSIX_REAL_XTTS_CPU_SYNTHESIS_OK", len(audio), rate, flush=True)
+    print("POSIX_REAL_XTTS_SYNTHESIS_OK", device, len(audio), rate, flush=True)
