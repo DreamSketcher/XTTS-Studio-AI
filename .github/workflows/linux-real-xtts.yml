@@ -1,4 +1,4 @@
-name: Linux real XTTS CPU synthesis (experimental)
+name: POSIX real XTTS CPU synthesis (experimental)
 on:
   workflow_dispatch:
   push:
@@ -26,6 +26,32 @@ jobs:
           tail -n 100 linux-xtts.log
           if [ "$code" -ne 0 ]; then
             python -c 'from pathlib import Path; text=Path("linux-xtts.log").read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit "$code"
+          fi
+        env:
+          PYTHONPATH: .
+          XTTS_CI_REAL_SYNTHESIS: '1'
+  macos-cpu:
+    runs-on: macos-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install system dependencies
+        run: |
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          command -v espeak >/dev/null || brew install espeak
+      - name: First install and real XTTS synthesis
+        shell: bash
+        run: |
+          set +e
+          python tools/ci_posix_first_run.py > mac-xtts.log 2>&1
+          code=$?
+          tail -n 100 mac-xtts.log
+          if [ "$code" -ne 0 ]; then
+            python -c 'from pathlib import Path; text=Path("mac-xtts.log").read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
             exit "$code"
           fi
         env:

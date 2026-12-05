@@ -1,4 +1,4 @@
-"""Linux CPU end-to-end XTTS smoke: pinned download, reference and real audio.
+"""POSIX CPU end-to-end XTTS smoke: pinned download, reference and real audio.
 
 Uses a synthetic espeak reference, never a person's voice. CI bypasses the
 interactive consent gate only for this isolated test; it does not persist a
@@ -64,4 +64,4 @@ with tempfile.TemporaryDirectory(prefix="xtts-real-synthesis-") as folder:
     audio, rate = sf.read(path)
     assert rate > 0 and len(audio) > rate // 10 and np.isfinite(audio).all()
     assert np.max(np.abs(audio)) > 1e-5
-    print("LINUX_REAL_XTTS_CPU_SYNTHESIS_OK", len(audio), rate, flush=True)
+    print("POSIX_REAL_XTTS_CPU_SYNTHESIS_OK", len(audio), rate, flush=True)
