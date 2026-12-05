@@ -1,0 +1,38 @@
+name: Linux CUDA wheel staging without GPU (negative test)
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - 'engine/env_core/torch_setup.py'
+      - 'engine/env_core/cpu_gpu.py'
+      - 'tools/ci_linux_cuda_no_gpu.py'
+      - '.github/workflows/linux-cuda-negative.yml'
+jobs:
+  cuda-no-gpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pytest and run hardware selection unit tests
+        run: |
+          python -m pip install pytest
+          python -m pytest -q test/test_torch_setup.py test/test_environment_safety.py
+        env:
+          PYTHONPATH: .
+      - name: Stage real CUDA 12.1 PyTorch and confirm no-GPU rollback
+        shell: bash
+        run: |
+          set +e
+          python tools/ci_linux_cuda_no_gpu.py > cuda-negative.log 2>&1
+          code=$?
+          tail -n 100 cuda-negative.log
+          if [ "$code" -ne 0 ]; then
+            python -c 'from pathlib import Path; text=Path("cuda-negative.log").read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit "$code"
+          fi
+        env:
+          PYTHONPATH: .
