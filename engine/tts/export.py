@@ -14,6 +14,29 @@ except ImportError:
 from ..de_esser import create_de_esser
 from .utils import _Cancelled
 from .qc import _adaptive_trim, _normalize_loudness, _normalize_numpy_audio
+from .audio_checks import audio_warnings, boundary_warnings
+
+
+def _segment_samples(segment):
+    import numpy as np
+
+    data = np.asarray(segment.get_array_of_samples(), dtype=np.float64)
+    channels = max(1, int(segment.channels))
+    if channels > 1:
+        data = data.reshape((-1, channels))
+    return data / float(2 ** (segment.sample_width * 8 - 1))
+
+
+def _report_checks(index, data, sample_rate, previous=None):
+    # Warnings must never break export, and the source audio is not changed.
+    try:
+        for warning in audio_warnings(data, sample_rate):
+            print(f"[Audio QC] Chunk {index + 1}: {warning}")
+        if previous is not None:
+            for warning in boundary_warnings(previous, data):
+                print(f"[Audio QC] Chunks {index} → {index + 1}: {warning}")
+    except Exception as error:
+        print(f"[Audio QC] Analysis unavailable for chunk {index + 1}: {error}")
 
 
 def _publish_unique(temp_path, target_path):
@@ -66,6 +89,7 @@ def export_audio(
         if PYDUB_OK:
             assert AudioSegment is not None
             combined = AudioSegment.empty()
+            previous_tail = None
             for i, item in enumerate(chunk_items):
                 if cancelled():
                     raise _Cancelled()
@@ -73,6 +97,10 @@ def export_audio(
                     seg = AudioSegment.from_wav(item["path"])
                     if len(seg) < 50:
                         raise ValueError("audio shorter than 50 ms")
+                    try:
+                        _report_checks(i, _segment_samples(seg), seg.frame_rate)
+                    except Exception as error:
+                        print(f"[Audio QC] Analysis unavailable for chunk {i + 1}: {error}")
                     seg = _adaptive_trim(
                         seg,
                         chunk_text=item["source_text"],
@@ -87,6 +115,17 @@ def export_audio(
                         seg = _normalize_loudness(seg, target_lufs=-23.0)
                 except Exception as exc:
                     raise RuntimeError(f"Cannot merge chunk {i + 1}: {exc}") from exc
+                # Only direct joins can click; do not inspect boundaries where
+                # an intentional pause was inserted between segments.
+                try:
+                    samples = _segment_samples(seg)
+                    if previous_tail is not None:
+                        for warning in boundary_warnings(previous_tail, samples[:1]):
+                            print(f"[Audio QC] Chunks {i} → {i + 1}: {warning}")
+                    previous_tail = samples[-1:] if item.get("no_pause", False) else None
+                except Exception as error:
+                    previous_tail = None
+                    print(f"[Audio QC] Boundary analysis unavailable: {error}")
                 combined += seg
                 if i < len(chunk_items) - 1 and not item.get("no_pause", False):
                     if ai_conductor_enabled and conductor_map and i < len(conductor_map):
@@ -120,6 +159,7 @@ def export_audio(
             import soundfile as sf
 
             audio_parts = []
+            previous_tail = None
             sample_rate = None
             for i, item in enumerate(chunk_items):
                 if cancelled():
@@ -131,7 +171,15 @@ def export_audio(
                     sample_rate = sr
                 elif sr != sample_rate:
                     raise RuntimeError(f"Sample rate mismatch: {sr} != {sample_rate}")
+                _report_checks(i, data, sr)
                 data = _normalize_numpy_audio(data, target_dbfs=-23.0)
+                if previous_tail is not None:
+                    try:
+                        for warning in boundary_warnings(previous_tail, data[:1]):
+                            print(f"[Audio QC] Chunks {i} → {i + 1}: {warning}")
+                    except Exception as error:
+                        print(f"[Audio QC] Boundary analysis unavailable: {error}")
+                previous_tail = data[-1:] if item.get("no_pause", False) else None
                 audio_parts.append(data)
                 if i < len(chunk_items) - 1 and not item.get("no_pause", False):
                     if ai_conductor_enabled and conductor_map and i < len(conductor_map):

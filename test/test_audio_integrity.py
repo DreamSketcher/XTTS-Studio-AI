@@ -262,6 +262,8 @@ def test_rvc_error_is_not_silent_or_cached(pipeline, tmp_path, monkeypatch):
     )
     monkeypatch.setattr(tts, "get_rvc_processor", lambda: processor)
     monkeypatch.setattr("engine.rvc_pipeline.validate_rvc_runtime", lambda _: None)
+    monkeypatch.setattr("engine.rvc_assets.package_dir", lambda: tmp_path)
+    monkeypatch.setattr("engine.rvc_assets.require_assets", lambda _: None)
     with pytest.raises(RuntimeError, match="RVC conversion failed"):
         tts.run_tts(
             "Hello world",
@@ -317,3 +319,28 @@ def test_missing_rvc_is_rejected_before_xtts_load(pipeline, tmp_path, monkeypatc
     assert "отключите RVC" in str(error.value)
     assert not loaded and not calls
     assert not (tmp_path / "outputs").exists()
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_audio_qc_warns_at_direct_join_without_changing_audio(
+    tmp_path, monkeypatch, capsys, fallback
+):
+    monkeypatch.setattr(export, "PYDUB_OK", not fallback)
+    one, two = tmp_path / "one.wav", tmp_path / "two.wav"
+    sf.write(one, np.full(24000, 0.6), 24000)
+    sf.write(two, np.full(24000, -0.6), 24000)
+    first = _item(one)
+    first["no_pause"] = True
+    result = _export([first, _item(two)], tmp_path / "merged.wav")
+    assert Path(result).is_file()
+    assert "possible click" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_audio_qc_does_not_check_across_intentional_pause(tmp_path, monkeypatch, capsys, fallback):
+    monkeypatch.setattr(export, "PYDUB_OK", not fallback)
+    one, two = tmp_path / "one.wav", tmp_path / "two.wav"
+    sf.write(one, np.full(24000, 0.6), 24000)
+    sf.write(two, np.full(24000, -0.6), 24000)
+    _export([_item(one), _item(two)], tmp_path / "merged.wav")
+    assert "possible click" not in capsys.readouterr().out
