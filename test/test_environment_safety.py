@@ -334,3 +334,29 @@ def test_windows_tts_recovery_uses_safe_staged_installer(monkeypatch, tmp_path):
     assert diagnostics.run_error_recovery() == ["TTS==0.22.0"]
     assert calls[0][0][0] == diagnostics.SITE_PACKAGES and calls[0][1]["_lock_held"]
     assert saved[-1]["deleted_files"] == []
+
+
+def test_torch_probe_cannot_use_dependency_from_host_pythonpath(monkeypatch, tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    host = tmp_path / "foreign"
+    host.mkdir()
+    (host / "host_only_dependency.py").write_text("value = 1\n", encoding="utf-8")
+    (target / "torch.py").write_text("import host_only_dependency\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(host))
+    result = ts.torch_status(str(target))
+    assert result["installed"] is False
+    assert "host_only_dependency" in result["error"]
+
+
+def test_torch_probe_success_with_only_target_modules(tmp_path):
+    (tmp_path / "torch.py").write_text(
+        "__version__ = '2.2.2+cpu'\n"
+        "class version: cuda = None\n"
+        "class cuda:\n    @staticmethod\n    def is_available(): return False\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "torchaudio.py").write_text("__version__ = '2.2.2+cpu'\n", encoding="utf-8")
+    (tmp_path / "torchvision.py").write_text("__version__ = '0.17.2+cpu'\n", encoding="utf-8")
+    status = ts.torch_status(str(tmp_path))
+    assert status["installed"] and status["versions_match"] and not status["cuda_available"]

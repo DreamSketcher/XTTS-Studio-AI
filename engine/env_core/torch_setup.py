@@ -2,6 +2,7 @@
 """
 engine/env_core/torch_setup.py — логика установки и проверки PyTorch, Torchaudio, Torchvision.
 """
+
 import os
 import sys
 import json
@@ -189,6 +190,9 @@ def _build_torch_install_cmd(index_url: str, site_packages: str) -> list:
 
 def torch_status(site_packages: str = None) -> dict:
     # A subprocess prevents an already imported torch from masking replacement.
+    # Restrict all dependencies to this target, not the host or another stack.
+    from engine.rvc_environment import ISOLATION_BOOTSTRAP
+
     probe = r"""import sys, json, os
 sys.path.insert(0, sys.argv[1])
 result = {'installed': False, 'cuda_available': False, 'error': None}
@@ -218,13 +222,20 @@ print('TORCH_STATUS=' + json.dumps(result))
 """
     try:
         proc = subprocess.run(
-            [PYTHON_EXE, "-c", probe, site_packages or SITE_PACKAGES],
+            [
+                PYTHON_EXE,
+                "-I",
+                "-S",
+                "-c",
+                ISOLATION_BOOTSTRAP + probe,
+                site_packages or SITE_PACKAGES,
+            ],
             capture_output=True,
             text=True,
             timeout=60,
         )
         for line in (proc.stdout or "").splitlines():
-            if line.startswith("TORCH_STATUS="):
+            if proc.returncode == 0 and line.startswith("TORCH_STATUS="):
                 status = json.loads(line[len("TORCH_STATUS=") :])
                 versions = {
                     "version": TORCH_VERSION,
