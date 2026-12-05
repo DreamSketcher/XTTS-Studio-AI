@@ -7,6 +7,10 @@ on:
       - 'engine/tts/**'
       - 'engine/first_run.py'
       - 'engine/ffmpeg_setup.py'
+      - 'engine/rvc_*.py'
+      - 'engine/env_core/rvc_setup.py'
+      - 'tools/ci_rvc_isolated_windows.py'
+      - 'tools/ci_rvc_inference.py'
       - 'requirements.txt'
       - 'test/test_audio_tools.py'
       - 'tools/ci_posix_*.py'
@@ -50,5 +54,17 @@ jobs:
           python-version: '3.11'
       - name: Build the real staged CPU environment on Linux
         run: python tools/ci_posix_first_run.py
+        env:
+          PYTHONPATH: .
+  linux-isolated-rvc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test actual isolated RVC installation and CPU conversion
+        run: python tools/ci_rvc_isolated_windows.py
         env:
           PYTHONPATH: .
