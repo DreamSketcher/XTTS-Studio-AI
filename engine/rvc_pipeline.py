@@ -351,6 +351,26 @@ def _create_verified_rvc_engine(infer_module, device, *, asset_progress=None):
             infer_module.download_rvc_models = original
 
 
+def _infer_file_with_upstream_errors(engine, input_path, output_path):
+    """Unmask rvc-python's swallowed vc_single errors before scipy sees a tuple."""
+    vc = getattr(engine, "vc", None)
+    original = getattr(vc, "vc_single", None)
+    if not callable(original):
+        return engine.infer_file(input_path, output_path)
+
+    def checked(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if isinstance(result, tuple) and result and isinstance(result[0], str):
+            raise RVCPipelineError("Ошибка RVC при преобразовании:\n" + result[0][-8000:])
+        return result
+
+    vc.vc_single = checked
+    try:
+        return engine.infer_file(input_path, output_path)
+    finally:
+        vc.vc_single = original
+
+
 def _run_traced_rvc_worker(cmd, *, env, cwd, trace_id, timeout=1800, heartbeat_interval=15):
     """Forward only opt-in diagnostic lines while draining both child pipes.
 
@@ -716,7 +736,7 @@ class RVCPostProcessor:
                     rms_mix_rate=rms_mix_rate,
                     protect=protect,
                 )
-                rvc_engine.infer_file(input_path, output_path)
+                _infer_file_with_upstream_errors(rvc_engine, input_path, output_path)
 
             if not os.path.isfile(output_path):
                 raise RVCPipelineError("конвертация завершилась без выходного WAV-файла")

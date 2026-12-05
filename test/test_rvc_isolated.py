@@ -218,3 +218,30 @@ def test_probe_preserves_stage_if_process_tree_cannot_be_stopped(tmp_path, monke
 def test_isolated_seed_includes_pkg_resources_provider():
     # pyworld imports pkg_resources; -I -S must not fall back to the host.
     assert "setuptools" in rvc_isolated_install._SEED_PACKAGES
+
+
+def test_upstream_conversion_tuple_exposes_original_error_and_restores_method():
+    from engine.rvc_pipeline import _infer_file_with_upstream_errors
+
+    def original(**kwargs):
+        return ("Traceback: original failure", (None, None))
+
+    vc = SimpleNamespace(vc_single=original)
+    engine = SimpleNamespace(vc=vc, infer_file=lambda *_: vc.vc_single())
+    with pytest.raises(RVCPipelineError, match="original failure"):
+        _infer_file_with_upstream_errors(engine, "in.wav", "out.wav")
+    assert vc.vc_single is original
+
+
+def test_upstream_conversion_success_passthrough():
+    from engine.rvc_pipeline import _infer_file_with_upstream_errors
+
+    result = object()
+
+    def original(**kwargs):
+        return result
+
+    vc = SimpleNamespace(vc_single=original)
+    engine = SimpleNamespace(vc=vc, infer_file=lambda *_: vc.vc_single())
+    assert _infer_file_with_upstream_errors(engine, "in.wav", "out.wav") is result
+    assert vc.vc_single is original
