@@ -58,6 +58,27 @@ with tempfile.TemporaryDirectory(prefix="xtts-real-synthesis-") as folder:
     if device == "mps":
         assert torch.backends.mps.is_available(), "MPS is unavailable on this runner"
     tts.detect_device = lambda: device
+    if device == "mps" and os.environ.get("XTTS_CI_MPS_CPU_SPECTROGRAM") == "1":
+        # Research-only workaround: keep the complex-valued spectrogram on CPU.
+        # This is deliberately not enabled in production until fully validated.
+        get_tts = tts.get_tts
+
+        class CpuSpectrogram(torch.nn.Module):
+            def __init__(self, transform):
+                super().__init__()
+                self.transform = transform.cpu()
+
+            def forward(self, audio):
+                return self.transform(audio.cpu()).to(audio.device)
+
+        def get_test_tts():
+            instance = get_tts()
+            encoder = instance.synthesizer.tts_model.hifigan_decoder.speaker_encoder
+            if not isinstance(encoder.torch_spec, CpuSpectrogram):
+                encoder.torch_spec = CpuSpectrogram(encoder.torch_spec)
+            return instance
+
+        tts.get_tts = get_test_tts
     torch.set_num_threads(2)
     output = root / "speech.wav"
     path = tts.run_tts(

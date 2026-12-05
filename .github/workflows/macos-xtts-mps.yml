@@ -35,4 +35,5 @@ jobs:
           XTTS_CI_SKIP_GUI: '1'
           XTTS_CI_REAL_SYNTHESIS: '1'
           XTTS_CI_DEVICE: mps
+          XTTS_CI_MPS_CPU_SPECTROGRAM: '1'
           PYTORCH_ENABLE_MPS_FALLBACK: '1'
