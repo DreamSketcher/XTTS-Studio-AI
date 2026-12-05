@@ -1,6 +1,7 @@
 """Render one RVC parameter preview, with opt-in diagnostics and safe cleanup."""
 
 import os
+import shutil
 import time
 from engine.diagnostics import emit as diagnostic_emit
 
@@ -10,6 +11,8 @@ def render_parameter_preview(request, processor, prepare_source, prune_cache, tr
     source_path = request["reference_path"]
     temp_source = None
     part_path = request["cache_path"] + ".part.wav"
+    source_cache = request["cache_path"] + ".source.wav"
+    source_part = source_cache + ".part"
     diagnostic_emit(
         "RVC preview start",
         f"id={trace_id}; model={request['model_name']!r}; "
@@ -26,6 +29,7 @@ def render_parameter_preview(request, processor, prepare_source, prune_cache, tr
         )
         if os.path.isfile(part_path):
             os.remove(part_path)
+        shutil.copyfile(source_path, source_part)
         processor.run_inference_via_lib(
             input_path=source_path,
             output_path=part_path,
@@ -37,6 +41,7 @@ def render_parameter_preview(request, processor, prepare_source, prune_cache, tr
         )
         if not os.path.isfile(part_path) or os.path.getsize(part_path) == 0:
             raise RuntimeError("RVC preview output was not created")
+        os.replace(source_part, source_cache)
         os.replace(part_path, request["cache_path"])
         prune_cache(request["model_name"], keep=6)
         diagnostic_emit(
@@ -50,7 +55,7 @@ def render_parameter_preview(request, processor, prepare_source, prune_cache, tr
         )
         raise
     finally:
-        for temporary_path in (temp_source, part_path):
+        for temporary_path in (temp_source, part_path, source_part):
             if temporary_path:
                 try:
                     if os.path.isfile(temporary_path):

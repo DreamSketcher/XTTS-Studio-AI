@@ -839,6 +839,8 @@ LANGUAGES = {
         # ── RVC Integration & System Dependencies (НОВОЕ) ──
         "card_rvc": "🎙️ RVC Улучшение голоса",
         "chk_rvc_enable": "Использовать RVC пост-обработку",
+        "status_rvc_preview_source_playing": "Прослушивание A: исходный фрагмент референса.",
+        "tip_rvc_preview_source": "A — исходный фрагмент референса (до 6 секунд); B — тот же фрагмент после RVC. Это не синтез XTTS.",
         "lbl_rvc_model": "Модель RVC:",
         "lbl_rvc_index": "Схожесть тембра (Index):",
         "lbl_rvc_pitch": "Сдвиг тона (полутона):",
@@ -1732,6 +1734,8 @@ LANGUAGES = {
         # ── RVC Integration & System Dependencies ──
         "card_rvc": "🎙️ RVC Voice Enhancement",
         "chk_rvc_enable": "Enable RVC Post-processing",
+        "status_rvc_preview_source_playing": "Playing A: original reference excerpt.",
+        "tip_rvc_preview_source": "A — original reference excerpt (up to 6 seconds); B — the same excerpt after RVC. This is not XTTS synthesis.",
         "lbl_rvc_model": "RVC Model:",
         "lbl_rvc_index": "Timbre similarity (Index):",
         "lbl_rvc_pitch": "Pitch shift (semitones):",

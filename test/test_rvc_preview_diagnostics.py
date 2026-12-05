@@ -47,6 +47,7 @@ def test_preview_failure_is_reported_and_temporary_files_cleaned(tmp_path, monke
     assert not temp.exists()
     assert not Path(req["cache_path"] + ".part.wav").exists()
     assert not Path(req["cache_path"]).exists()
+    assert not Path(req["cache_path"] + ".source.wav.part").exists()
     assert any(
         item[0][0] == "RVC preview failed" and "asset missing" in str(item[1]["error"])
         for item in trace
@@ -70,6 +71,7 @@ def test_preview_success_publishes_and_reports(tmp_path, monkeypatch):
         "request-2",
     )
     assert Path(req["cache_path"]).read_bytes() == b"audio"
+    assert Path(req["cache_path"] + ".source.wav").read_bytes() == b"source"
     assert pruned == [(("voice",), {"keep": 6})]
     assert any(a[0] == "RVC preview complete" and "request-2" in a[1] for a, _ in trace)
 
@@ -129,3 +131,21 @@ def test_traced_isolated_failure_propagates_error_and_trace(tmp_path, monkeypatc
     assert wav.read_bytes() == b"original"
     assert any(a[0] == "RVC worker exit" and "Traceback" in a[1] for a, _ in events)
     assert any(a[0] == "RVC failed" and "request-3" in a[1] and kw.get("error") for a, kw in events)
+
+
+def test_pruning_keeps_or_removes_ab_as_one_entry(tmp_path, monkeypatch):
+    from engine.rvc_catalog import preview
+
+    monkeypatch.setattr(preview, "_parameter_preview_model_dir", lambda _: str(tmp_path))
+    for i in range(3):
+        a = tmp_path / f"{i}.wav.source.wav"
+        b = tmp_path / f"{i}.wav"
+        a.write_bytes(b"A")
+        b.write_bytes(b"B")
+        os.utime(a, (100 + i, 100 + i))
+        os.utime(b, (100 + i, 100 + i))
+    preview.prune_parameter_preview_cache("voice", keep=2)
+    assert not (tmp_path / "0.wav").exists()
+    assert not (tmp_path / "0.wav.source.wav").exists()
+    assert (tmp_path / "2.wav").exists()
+    assert (tmp_path / "2.wav.source.wav").exists()

@@ -694,6 +694,22 @@ def open_quality_settings(preset_name):
         t("tip_rvc_parameter_preview"),
     )
 
+    source_preview_btn = CompatCTkButton(
+        model_row,
+        text="A",
+        command=lambda: _play_source_preview(),
+        width=scaled_size(30, min_size=28),
+        height=scaled_size(30, min_size=28),
+        corner_radius=8,
+        fg_color=Colors.BG_INPUT,
+        hover_color=Colors.BG_HOVER,
+        text_color=Colors.TEXT_MAIN,
+        font=("Segoe UI", scaled_font_size(10)),
+        state="disabled",
+    )
+    source_preview_btn.pack(side="right", padx=(0, 6))
+    ToolTip(source_preview_btn, t("tip_rvc_preview_source"))
+
     index_scale, lbl_index_title, lbl_index_val = _slider_row(
         rvc_controls,
         t("lbl_rvc_index"),
@@ -761,11 +777,18 @@ def open_quality_settings(preset_name):
             )
             loading = parameter_preview_state["loading"]
             playing = parameter_preview_state["playing"]
+            source_playing = playing and str(parameter_preview_state.get("path") or "").endswith(
+                ".source.wav"
+            )
             parameter_preview_btn.configure(
-                text="…" if loading else ("■" if playing else "▶"),
+                text="…" if loading else ("■" if playing and not source_playing else "B"),
                 state="normal" if available and not loading else "disabled",
                 fg_color=Colors.BG_ACTIVE if playing else Colors.BG_INPUT,
                 hover_color="#a3342e" if playing else Colors.BG_HOVER,
+            )
+            source_preview_btn.configure(
+                text="■" if source_playing else "A",
+                state="normal" if available and not loading else "disabled",
             )
         except Exception:
             pass
@@ -896,13 +919,12 @@ def open_quality_settings(preset_name):
             parameter_preview_state["path"] = None
         _update_parameter_preview_button()
         if playing:
-            _safe_call(
-                set_status,
-                t(
-                    "status_rvc_parameter_preview_playing",
-                    params["rvc_model"].get(),
-                ),
-            )
+            if str(parameter_preview_state.get("path") or "").endswith(".source.wav"):
+                _safe_call(set_status, t("status_rvc_preview_source_playing"))
+            else:
+                _safe_call(
+                    set_status, t("status_rvc_parameter_preview_playing", params["rvc_model"].get())
+                )
 
     def _play_parameter_preview(path):
         try:
@@ -1006,6 +1028,46 @@ def open_quality_settings(preset_name):
                 pass
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _play_source_preview():
+        if parameter_preview_state["loading"]:
+            return
+        if parameter_preview_state["playing"]:
+            from engine.gui import player as shared_player
+
+            shared_player.stop_rvc_preview()
+        request, reason = _build_parameter_preview_request()
+        if request is None:
+            diagnostic_emit("RVC preview unavailable", f"reason={reason}")
+            key = (
+                "status_rvc_parameter_preview_no_reference"
+                if reason == "reference"
+                else "status_rvc_parameter_preview_no_model"
+            )
+            _safe_call(set_status, t(key))
+            return
+        source_cache = request["cache_path"] + ".source.wav"
+        if not os.path.isfile(source_cache):
+            # Prepare the same bounded reference used by B, without launching RVC.
+            source, temp = _prepare_parameter_preview_source(request["reference_path"])
+            try:
+                import shutil
+
+                shutil.copyfile(source, source_cache + ".part")
+                os.replace(source_cache + ".part", source_cache)
+                rvc_catalog.prune_parameter_preview_cache(request["model_name"], keep=6)
+            except Exception as error:
+                diagnostic_emit("RVC source preview failed", "", error=error)
+                _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
+                return
+            finally:
+                for path in (temp, source_cache + ".part"):
+                    if path:
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+        _play_parameter_preview(source_cache)
 
     def _toggle_parameter_preview():
         if parameter_preview_state["loading"]:

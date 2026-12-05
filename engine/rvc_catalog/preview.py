@@ -133,7 +133,7 @@ def get_preview_url(entry: dict, force_refresh: bool = False) -> str:
             )
             for candidate in candidates:
                 candidate = (
-                    candidate.replace("\u003A", ":").replace("\u002F", "/").replace(r"\/", "/")
+                    candidate.replace("\u003a", ":").replace("\u002f", "/").replace(r"\/", "/")
                 )
                 preview_url = _normalize_preview_url(candidate)
                 if preview_url:
@@ -285,15 +285,20 @@ def prune_parameter_preview_cache(model_name: str, keep: int = 6):
         model_cache_dir = _parameter_preview_model_dir(model_name)
         if not os.path.isdir(model_cache_dir):
             return
-        files = [
-            os.path.join(model_cache_dir, filename)
-            for filename in os.listdir(model_cache_dir)
-            if filename.lower().endswith(".wav")
-        ]
-        files.sort(key=lambda path: os.path.getmtime(path), reverse=True)
-        for old_path in files[max(1, int(keep)) :]:
-            with contextlib.suppress(Exception):
-                os.remove(old_path)
+        groups = {}
+        for filename in os.listdir(model_cache_dir):
+            if not filename.lower().endswith(".wav") or filename.lower().endswith(".part.wav"):
+                continue
+            path = os.path.join(model_cache_dir, filename)
+            base = path[: -len(".source.wav")] if path.lower().endswith(".source.wav") else path
+            groups.setdefault(base, []).append(path)
+        ordered = sorted(
+            groups.values(), key=lambda paths: max(os.path.getmtime(p) for p in paths), reverse=True
+        )
+        for paths in ordered[max(1, int(keep)) :]:
+            for path in paths:
+                with contextlib.suppress(OSError):
+                    os.remove(path)
     except Exception:
         pass
 
