@@ -344,3 +344,27 @@ def test_audio_qc_does_not_check_across_intentional_pause(tmp_path, monkeypatch,
     sf.write(two, np.full(24000, -0.6), 24000)
     _export([_item(one), _item(two)], tmp_path / "merged.wav")
     assert "possible click" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_declick_is_opt_in_preserves_length_and_only_affects_hard_join(
+    tmp_path, monkeypatch, fallback
+):
+    monkeypatch.setattr(export, "PYDUB_OK", not fallback)
+    first_wav, second_wav = tmp_path / "one.wav", tmp_path / "two.wav"
+    sf.write(first_wav, np.full(24000, 0.5), 24000)
+    sf.write(second_wav, np.full(24000, -0.5), 24000)
+    first = _item(first_wav)
+    first["no_pause"] = True
+    params = {"de_esser_intensity": 0, "trim_mode": "off"}
+    untreated = _export([first, _item(second_wav)], tmp_path / "raw.wav", params)
+    treated = _export(
+        [first, _item(second_wav)], tmp_path / "treated.wav", dict(params, declick_joins=True)
+    )
+    a, sr = sf.read(untreated)
+    b, sr2 = sf.read(treated)
+    assert sr == sr2 and len(a) == len(b)
+    assert abs(b[24000] - b[23999]) < abs(a[24000] - a[23999])
+    # Export may normalize globally; compare against the center of each clip.
+    assert abs(a[1000] - b[1000]) < 0.001
+    assert abs(a[30000] - b[30000]) < 0.001

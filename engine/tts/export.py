@@ -14,7 +14,7 @@ except ImportError:
 from ..de_esser import create_de_esser
 from .utils import _Cancelled
 from .qc import _adaptive_trim, _normalize_loudness, _normalize_numpy_audio
-from .audio_checks import audio_warnings, boundary_warnings
+from .audio_checks import audio_warnings, boundary_warnings, declick_join
 
 
 def _segment_samples(segment):
@@ -120,8 +120,19 @@ def export_audio(
                 try:
                     samples = _segment_samples(seg)
                     if previous_tail is not None:
-                        for warning in boundary_warnings(previous_tail, samples[:1]):
+                        warnings = boundary_warnings(previous_tail, samples[:1])
+                        for warning in warnings:
                             print(f"[Audio QC] Chunks {i} → {i + 1}: {warning}")
+                        if warnings and (quality_params or {}).get("declick_joins", False):
+                            fade_ms = min(5, len(combined), len(seg))
+                            if fade_ms > 0:
+                                combined = combined[:-fade_ms] + combined[-fade_ms:].fade_out(
+                                    fade_ms
+                                )
+                                seg = seg.fade_in(fade_ms)
+                                print(
+                                    f"[Audio QC] Chunks {i} → {i + 1}: applied {fade_ms}ms edge fades"
+                                )
                     previous_tail = samples[-1:] if item.get("no_pause", False) else None
                 except Exception as error:
                     previous_tail = None
@@ -175,8 +186,13 @@ def export_audio(
                 data = _normalize_numpy_audio(data, target_dbfs=-23.0)
                 if previous_tail is not None:
                     try:
-                        for warning in boundary_warnings(previous_tail, data[:1]):
+                        warnings = boundary_warnings(previous_tail, data[:1])
+                        for warning in warnings:
                             print(f"[Audio QC] Chunks {i} → {i + 1}: {warning}")
+                        if warnings and (quality_params or {}).get("declick_joins", False):
+                            audio_parts[-1], data, changed = declick_join(audio_parts[-1], data, sr)
+                            if changed:
+                                print(f"[Audio QC] Chunks {i} → {i + 1}: applied 5ms edge fades")
                     except Exception as error:
                         print(f"[Audio QC] Boundary analysis unavailable: {error}")
                 previous_tail = data[-1:] if item.get("no_pause", False) else None

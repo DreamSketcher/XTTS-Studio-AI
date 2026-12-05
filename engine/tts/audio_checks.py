@@ -40,3 +40,20 @@ def boundary_warnings(previous, current):
         return []
     jump = float(np.max(np.abs(a - b)))
     return [f"possible click at hard join (sample jump={jump:.3f})"] if jump > 0.1 else []
+
+
+def declick_join(previous, current, sample_rate, fade_ms=5):
+    """Fade only the two sides of a detected discontinuity; preserve duration."""
+    previous = np.asarray(previous)
+    current = np.asarray(current)
+    if not boundary_warnings(previous, current):
+        return previous, current, False
+    count = min(int(sample_rate * fade_ms / 1000), len(previous), len(current))
+    if count < 2:
+        return previous, current, False
+    left, right = previous.copy(), current.copy()
+    shape = (count,) + (1,) * (left.ndim - 1)
+    left[-count:] *= np.linspace(1, 0, count).reshape(shape)
+    shape = (count,) + (1,) * (right.ndim - 1)
+    right[:count] *= np.linspace(0, 1, count).reshape(shape)
+    return left, right, True

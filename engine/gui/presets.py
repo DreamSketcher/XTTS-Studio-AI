@@ -90,6 +90,7 @@ def build_quality_params():
     quality_params = {
         "Высокое качество": {
             "qc_enabled": tk.BooleanVar(value=True),
+            "declick_joins": tk.BooleanVar(value=False),
             "temperature": tk.DoubleVar(value=0.70),
             "top_p": tk.DoubleVar(value=0.30),
             "top_k": tk.IntVar(value=80),
@@ -114,6 +115,7 @@ def build_quality_params():
         },
         "Нарратив": {
             "qc_enabled": tk.BooleanVar(value=True),
+            "declick_joins": tk.BooleanVar(value=False),
             "temperature": tk.DoubleVar(value=0.75),
             "top_p": tk.DoubleVar(value=0.25),
             "top_k": tk.IntVar(value=85),
@@ -138,6 +140,7 @@ def build_quality_params():
         },
         "Динамика": {
             "qc_enabled": tk.BooleanVar(value=True),
+            "declick_joins": tk.BooleanVar(value=False),
             "temperature": tk.DoubleVar(value=0.82),
             "top_p": tk.DoubleVar(value=0.20),
             "top_k": tk.IntVar(value=100),
@@ -162,6 +165,7 @@ def build_quality_params():
         },
         "Экспрессия": {
             "qc_enabled": tk.BooleanVar(value=True),
+            "declick_joins": tk.BooleanVar(value=False),
             "temperature": tk.DoubleVar(value=0.88),
             "top_p": tk.DoubleVar(value=0.30),
             "top_k": tk.IntVar(value=90),
@@ -1399,6 +1403,19 @@ def open_quality_settings(preset_name):
     qc_cb.pack(anchor="w", pady=(8, 0))
     ToolTip(qc_cb, t("tip_qc"))
 
+    declick_cb = ctk.CTkCheckBox(
+        out_body,
+        text=t("audio_declick_option"),
+        variable=params["declick_joins"],
+        fg_color=Colors.BG_ACTIVE,
+        hover_color=Colors.BG_HOVER,
+        border_color=Colors.BORDER,
+        text_color=Colors.TEXT_MAIN,
+        font=("Segoe UI", scaled_font_size(10)),
+    )
+    declick_cb.pack(anchor="w", pady=(8, 0))
+    ToolTip(declick_cb, t("audio_declick_tip"))
+
     # ══════════════════════════════════════════
     #  D. XTTS (параметры генерации модели)
     # ══════════════════════════════════════════
@@ -1466,6 +1483,7 @@ def open_quality_settings(preset_name):
         params["prosody_intensity"].set(d[7])
         params["de_esser_intensity"].set(d[8])
         params["export_format"].set("wav")
+        params["declick_joins"].set(False)
 
         rvc_defaults = {
             "Высокое качество": (False, "Не выбрана", 0.75, 0, "rmvpe"),
