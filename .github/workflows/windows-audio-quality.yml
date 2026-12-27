@@ -1,0 +1,31 @@
+name: Windows audio quality regression
+on:
+  push:
+    paths:
+      - 'engine/tts/**'
+      - 'test/test_audio_checks.py'
+      - 'test/test_audio_integrity.py'
+      - '.github/workflows/windows-audio-quality.yml'
+  workflow_dispatch:
+jobs:
+  audio:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pytest numpy soundfile pydub num2words langdetect pygame
+      - name: Exercise real WAV exports with XTTS stub
+        shell: pwsh
+        run: |
+          $env:PYTHONUTF8 = '1'
+          python -c "import sys,types,pytest; sys.modules['torch']=types.ModuleType('torch'); sys.exit(pytest.main(['-q','--tb=short','test/test_audio_checks.py','test/test_audio_integrity.py']))" *> pytest-output.txt
+          $code = $LASTEXITCODE
+          $output = Get-Content pytest-output.txt -Raw
+          Write-Host $output
+          if ($code -ne 0) {
+            $encoded = $output.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$encoded"
+            exit $code
+          }

@@ -39,12 +39,15 @@ jobs:
             Write-Host "XTTS Studio.exe not present — skipping Authenticode check"
           }
 
+      - name: Verify manifest includes current application payload
+        run: python tools/rebuild_release_files.py --check
+
       - name: Verify signed update manifest (pre-build)
         run: >-
           python -c "from engine.update_signing import verify_manifest_signature;
           verify_manifest_signature(open('json/version.json','rb').read(), open('json/version.json.sig','rb').read())"
 
-      - name: Build deterministic archive twice
+      - name: Build deterministic update archive twice
         shell: pwsh
         run: |
           python tools/build_reproducible_release.py --source-root . --output release-a.zip
@@ -52,9 +55,9 @@ jobs:
           $a = (Get-FileHash release-a.zip -Algorithm SHA256).Hash.ToLower()
           $b = (Get-FileHash release-b.zip -Algorithm SHA256).Hash.ToLower()
           if ($a -ne $b) { throw "Release archive is not reproducible: $a != $b" }
-          Move-Item -Force release-a.zip XTTS-Studio-portable.zip
+          Move-Item -Force release-a.zip XTTS-Studio-update.zip
           Remove-Item release-b.zip
-          $size = (Get-Item XTTS-Studio-portable.zip).Length
+          $size = (Get-Item XTTS-Studio-update.zip).Length
           Set-Content -Path archive_sha256.txt -Value $a -Encoding ascii -NoNewline
           Write-Host "archive_sha256=$a"
           Write-Host "archive_size=$size"
@@ -65,7 +68,7 @@ jobs:
           XTTS_UPDATE_SIGNING_KEY: ${{ secrets.XTTS_UPDATE_SIGNING_KEY }}
         run: |
           python tools/inject_archive_metadata.py `
-            --archive XTTS-Studio-portable.zip `
+            --archive XTTS-Studio-update.zip `
             --manifest json/version.json `
             --signature json/version.json.sig `
             --checksums checksums.txt
@@ -84,11 +87,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            XTTS-Studio-portable.zip
+            XTTS-Studio-update.zip
             json/version.json
             json/version.json.sig
             checksums.txt
             json/sbom.cdx.json
+          body: |
+            XTTS-Studio-update.zip is an update for an existing installation, not a standalone portable package. It does not contain bundled Python. For a first installation, see the installation instructions in README and verify the complete runtime package is available.
           generate_release_notes: true
           fail_on_unmatched_files: true
         env:

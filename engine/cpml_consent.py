@@ -62,7 +62,7 @@ def _file_agreed() -> bool:
     try:
         with open(cpml_consent_path(), encoding="utf-8") as f:
             record = json.load(f)
-        return bool(isinstance(record, dict) and record.get("agreed"))
+        return isinstance(record, dict) and record.get("agreed") is True
     except Exception:
         return False
 

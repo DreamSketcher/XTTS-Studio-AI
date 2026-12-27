@@ -386,3 +386,67 @@ class TestDownloadModel:
 
         result = rvc.download_model(entry)
         assert result is False
+
+
+def test_download_torch_checkpoint_zip_is_saved_not_extracted(tmp_rvc_dirs, monkeypatch, tmp_path):
+    checkpoint = tmp_path / "original.pth"
+    with zipfile.ZipFile(checkpoint, "w") as archive:
+        archive.writestr("archive/data.pkl", b"pickle-not-executed")
+        archive.writestr("archive/version", b"3\n")
+        archive.writestr("archive/data/0", b"weights")
+    entry = {
+        "id": "torch",
+        "name": "Torch model",
+        "url": "https://example.com/voice.pth",
+        "filename": "voice.pth",
+        "downloadable": True,
+    }
+    monkeypatch.setattr(
+        rvc,
+        "_download_bytes_to_file",
+        lambda url, path, *args: Path(path).write_bytes(checkpoint.read_bytes()),
+    )
+    assert rvc.download_model(entry)
+    assert (tmp_rvc_dirs["rvc_dir"] / "voice.pth").read_bytes() == checkpoint.read_bytes()
+    assert not (tmp_rvc_dirs["rvc_dir"] / "voice.pth.trust.json").exists()
+
+
+def test_download_bundle_with_pth_named_url_is_still_extracted(tmp_rvc_dirs, monkeypatch, tmp_path):
+    archive_path = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("model.pth", b"weights")
+        archive.writestr("model.index", b"index")
+    entry = {
+        "id": "bundle",
+        "name": "Bundle",
+        "url": "https://example.com/voice.pth",
+        "filename": "voice.pth",
+        "downloadable": True,
+    }
+    monkeypatch.setattr(
+        rvc,
+        "_download_bytes_to_file",
+        lambda url, path, *args: Path(path).write_bytes(archive_path.read_bytes()),
+    )
+    assert rvc.download_model(entry)
+    assert (tmp_rvc_dirs["rvc_dir"] / "voice.pth").read_bytes() == b"weights"
+    assert (tmp_rvc_dirs["rvc_dir"] / "voice.index").read_bytes() == b"index"
+
+
+def test_saved_model_diagnostics_report_model_and_index_without_reading_them(tmp_path, monkeypatch):
+    from engine.rvc_catalog import downloader
+
+    model = tmp_path / "voice.pth"
+    index = tmp_path / "voice.index"
+    model.write_bytes(b"model")
+    index.write_bytes(b"index data")
+    seen = []
+    monkeypatch.setattr(downloader, "diagnostic_emit", lambda *args, **kwargs: seen.append(args))
+    downloader._diagnostic_saved_model(str(model))
+    assert "size=5" in seen[-1][1]
+    assert "index_exists=True" in seen[-1][1]
+    assert "index_size=10" in seen[-1][1]
+    index.unlink()
+    downloader._diagnostic_saved_model(str(model))
+    assert "index_exists=False" in seen[-1][1]
+    assert "index_size=None" in seen[-1][1]

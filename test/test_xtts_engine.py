@@ -9,7 +9,6 @@ import pytest
 
 import engine.xtts_engine as xe
 
-
 # ── Фейковый движок в tmp_path ─────────────────────────────────────────────────
 
 CONTENTS = {
@@ -27,9 +26,7 @@ def _fake_files():
         entry = {"name": name, "size": len(data)}
         if name in ("model.pth", "speakers_xtts.pth"):
             entry["sha256"] = hashlib.sha256(data).hexdigest()
-        if name == "model.pth":
-            entry["md5"] = hashlib.md5(data).hexdigest()  # фейк: не офиц. константа
-        elif name == "vocab.json":
+        if name == "vocab.json":
             entry["json"] = "vocab"
         elif name == "config.json":
             entry["json"] = "xtts_config"
@@ -117,6 +114,9 @@ class _FakeRawResponse:
         self._data = data
         self._pos = offset
         self.status = 206 if offset else 200
+        self.headers = (
+            {"Content-Range": f"bytes {offset}-{len(data)-1}/{len(data)}"} if offset else {}
+        )
         self._on_read = on_read
 
     def read(self, n: int = -1) -> bytes:
@@ -177,7 +177,7 @@ def test_download_engine_installs_all_files(fake_engine, fake_net, monkeypatch):
 
     assert result["ok"] is True, result
     assert xe.engine_ready() is True
-    assert sorted(os.listdir(fake_engine)) == sorted(CONTENTS)
+    assert sorted(n for n in os.listdir(fake_engine) if n != ".download.lock") == sorted(CONTENTS)
     # нет .part остатков
     assert not any(n.endswith(".part") for n in os.listdir(fake_engine))
     # прогресс шёл по всем файлам и завершился stage=verify
@@ -359,3 +359,286 @@ def test_preload_loads_model_when_engine_ready(monkeypatch):
 
     gen._preload_model()
     assert gen.model_ready is True
+
+
+def test_complete_partial_file_is_verified_and_promoted_without_network(
+    fake_engine, fake_net, monkeypatch
+):
+    calls, state = fake_net
+    bases = ("https://fake-only/",)
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", bases)
+    state["mapping"] = _url_mapping(bases)
+    with open(os.path.join(fake_engine, "model.pth.part"), "wb") as f:
+        f.write(CONTENTS["model.pth"])
+    result = xe.download_engine()
+    assert result["ok"]
+    assert not any(url.endswith("model.pth") for url, _ in calls)
+
+
+def test_short_response_retries_from_partial(fake_engine, fake_net, monkeypatch):
+    bases = ("https://fake-only/",)
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", bases)
+    monkeypatch.setattr(xe, "_RETRY_BACKOFF_SEC", 0)
+    offsets = []
+
+    def open_url(url, offset=0, timeout=30):
+        name = url.rsplit("/", 1)[-1]
+        data = CONTENTS[name]
+        offsets.append((name, offset))
+        response = _FakeRawResponse(data, offset)
+        if name == "model.pth" and offset == 0:
+            original = response.read
+            count = [0]
+
+            def read(n):
+                count[0] += 1
+                return original(4) if count[0] == 1 else b""
+
+            response.read = read
+        return response
+
+    monkeypatch.setattr(xe, "_open_url", open_url)
+    assert xe.download_engine()["ok"]
+    assert ("model.pth", 4) in offsets
+
+
+def test_invalid_range_never_appends_to_partial(fake_engine, monkeypatch):
+    entry = xe.ENGINE_FILES[0]
+    partial = os.path.join(fake_engine, entry["name"] + ".part")
+    with open(partial, "wb") as out:
+        out.write(CONTENTS[entry["name"]][:4])
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", ("https://fake-only/",))
+
+    def bad_response(url, offset=0, timeout=30):
+        response = _FakeRawResponse(CONTENTS[entry["name"]], offset)
+        response.headers["Content-Range"] = "bytes 5-10/17"
+        return response
+
+    monkeypatch.setattr(xe, "_open_url", bad_response)
+    with pytest.raises(RuntimeError, match="Content-Range"):
+        xe._download_one(entry, 0, None, None, 1, 1)
+    assert open(partial, "rb").read() == CONTENTS[entry["name"]][:4]
+
+
+def test_official_model_uses_lfs_sha256_not_coqui_version_marker(tmp_path):
+    model_entry = next(entry for entry in xe.ENGINE_FILES if entry["name"] == "model.pth")
+    marker_entry = next(entry for entry in xe.ENGINE_FILES if entry["name"] == "hash.md5")
+    assert model_entry["size"] == 1867929118
+    assert (
+        model_entry["sha256"] == "c7ea20001c6a0a841c77e252d8409f6a74fb423e79b3206a0771ba5989776187"
+    )
+    assert "md5" not in model_entry
+    assert marker_entry["md5_file"] == "10f92b55c512af7a8d39d650547a15a7"
+    data = b"trusted synthetic weights; not the marker"
+    assert hashlib.md5(data).hexdigest() != marker_entry["md5_file"]
+    model = tmp_path / "model.pth"
+    model.write_bytes(data)
+    entry = {**model_entry, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    assert xe.verify_engine_file(str(model), entry) == (True, "ok")
+    model.write_bytes(b"X" * len(data))
+    valid, detail = xe.verify_engine_file(str(model), entry)
+    assert not valid and "SHA-256" in detail
+
+
+def test_marker_file_is_still_checked_independently(tmp_path):
+    marker = tmp_path / "hash.md5"
+    entry = next(entry for entry in xe.ENGINE_FILES if entry["name"] == "hash.md5")
+    marker.write_text(xe.OFFICIAL_MODEL_MARKER, encoding="ascii")
+    assert xe.verify_engine_file(str(marker), entry) == (True, "ok")
+    marker.write_text("a" * 32, encoding="ascii")
+    assert not xe.verify_engine_file(str(marker), entry)[0]
+
+
+def test_generic_optional_file_md5_is_not_silently_ignored(tmp_path):
+    file = tmp_path / "other"
+    file.write_bytes(b"content")
+    entry = {"name": "other", "size": len(b"content"), "md5": hashlib.md5(b"content").hexdigest()}
+    assert xe.verify_engine_file(str(file), entry) == (True, "ok")
+    entry["md5"] = "0" * 32
+    assert "md5 не совпал" in xe.verify_engine_file(str(file), entry)[1]
+
+
+def test_initial_event_includes_unverified_saved_part_before_network(
+    fake_engine, fake_net, monkeypatch
+):
+    calls, state = fake_net
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", ("https://fake-only/",))
+    state["mapping"] = _url_mapping(xe.ENGINE_BASE_URLS)
+    (fake_engine / "model.pth.part").write_bytes(CONTENTS["model.pth"][:7])
+    events = []
+    assert xe.download_engine(progress_cb=events.append)["ok"]
+    assert events[0]["stage"] == "saved" and events[0]["overall_done"] == 7
+    assert any(e.get("stage") == "resume" and e["file_done"] == 7 for e in events)
+    assert any(url.endswith("model.pth") and offset == 7 for url, offset in calls)
+
+
+def test_range_ignored_by_primary_tries_range_on_fallback_first(fake_engine, monkeypatch):
+    entry = xe.ENGINE_FILES[0]
+    (fake_engine / "model.pth.part").write_bytes(CONTENTS["model.pth"][:7])
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", ("https://primary/", "https://fallback/"))
+    calls = []
+
+    def open_url(url, offset=0, timeout=30):
+        calls.append((url, offset))
+        return _FakeRawResponse(CONTENTS["model.pth"], 0 if "primary" in url else offset)
+
+    monkeypatch.setattr(xe, "_open_url", open_url)
+    assert xe._download_one(entry, 0, None, None, 1, 1) == len(CONTENTS["model.pth"])
+    assert len(calls) == 2 and all(offset == 7 for _, offset in calls)
+    assert (fake_engine / "model.pth").read_bytes() == CONTENTS["model.pth"]
+
+
+def test_ignored_range_replays_prefix_without_losing_saved_bytes(fake_engine, monkeypatch):
+    entry = xe.ENGINE_FILES[0]
+    partial = fake_engine / "model.pth.part"
+    partial.write_bytes(CONTENTS["model.pth"][:7])
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", ("https://only/",))
+    monkeypatch.setattr(xe, "_CHUNK_SIZE", 3)
+    monkeypatch.setattr(
+        xe, "_open_url", lambda *args, **kwargs: _FakeRawResponse(CONTENTS["model.pth"])
+    )
+    events = []
+    xe._download_one(entry, 0, events.append, None, 1, 1)
+    assert any(e.get("stage") == "replay" and e.get("replay_done") == 7 for e in events)
+    assert (fake_engine / "model.pth").read_bytes() == CONTENTS["model.pth"]
+
+
+def test_ignored_range_mismatched_prefix_preserves_part(fake_engine, monkeypatch):
+    entry = xe.ENGINE_FILES[0]
+    partial = fake_engine / "model.pth.part"
+    partial.write_bytes(b"WRONG!")
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", ("https://only/",))
+    monkeypatch.setattr(
+        xe, "_open_url", lambda *args, **kwargs: _FakeRawResponse(CONTENTS["model.pth"])
+    )
+    with pytest.raises(RuntimeError, match="отличается от источника"):
+        xe._download_one(entry, 0, None, None, 1, 1)
+    assert partial.read_bytes() == b"WRONG!"
+
+
+def test_complete_hash_failure_is_quarantined_not_erased(fake_engine, monkeypatch):
+    entry = xe.ENGINE_FILES[0]
+    partial = fake_engine / "model.pth.part"
+    bad = b"X" * entry["size"]
+    partial.write_bytes(bad)
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", ("https://only/",))
+    monkeypatch.setattr(
+        xe,
+        "_open_url",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            urllib.error.HTTPError("url", 404, "not found", {}, None)
+        ),
+    )
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        xe._download_one(entry, 0, None, None, 1, 1)
+    saved = list(fake_engine.glob("model.pth.part.invalid-*"))
+    assert len(saved) == 1 and saved[0].read_bytes() == bad
+    assert not (fake_engine / "model.pth").exists()
+
+
+def test_incomplete_read_saves_partial_payload_for_range_resume(fake_engine, monkeypatch):
+    import http.client
+
+    entry = xe.ENGINE_FILES[0]
+    monkeypatch.setattr(xe, "ENGINE_BASE_URLS", ("https://only/",))
+    monkeypatch.setattr(xe, "_RETRY_BACKOFF_SEC", 0)
+    calls = []
+
+    def open_url(url, offset=0, timeout=30):
+        calls.append(offset)
+        response = _FakeRawResponse(CONTENTS["model.pth"], offset)
+        if not offset:
+
+            def fail_read(n):
+                raise http.client.IncompleteRead(CONTENTS["model.pth"][:5], 10)
+
+            response.read = fail_read
+        return response
+
+    monkeypatch.setattr(xe, "_open_url", open_url)
+    xe._download_one(entry, 0, None, None, 1, 1)
+    assert calls == [0, 5]
+    assert (fake_engine / "model.pth").read_bytes() == CONTENTS["model.pth"]
+
+
+def test_engine_download_lock_prevents_concurrent_writers(fake_engine, fake_net):
+    from engine.install_lock import InstallLock
+
+    lock = InstallLock(str(fake_engine / ".download.lock"))
+    assert lock.acquire("another download")
+    try:
+        result = xe.download_engine()
+        assert not result["ok"] and "уже выполняется" in result["error"]
+        assert fake_net[0] == []
+    finally:
+        lock.release()
+
+
+def test_hard_process_exit_preserves_progress_and_next_process_resumes(tmp_path):
+    import subprocess
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    data = bytes(range(256)) * 16384
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            header = self.headers.get("Range")
+            requests.append(header)
+            offset = int(header[6:-1]) if header else 0
+            self.send_response(206 if header else 200)
+            if header:
+                self.send_header("Content-Range", f"bytes {offset}-{len(data) - 1}/{len(data)}")
+            self.send_header("Content-Length", str(len(data) - offset))
+            self.end_headers()
+            try:
+                self.wfile.write(data[offset:])
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    script = r"""
+import os, sys
+from engine import xtts_engine as xe
+xe.ENGINE_DIR = sys.argv[1]
+xe.ENGINE_FILES = ({"name": "model.pth", "size": int(sys.argv[3]), "sha256": sys.argv[4]},)
+xe.ENGINE_TOTAL_BYTES = int(sys.argv[3])
+xe.ENGINE_BASE_URLS = (sys.argv[2],)
+xe._RETRY_BACKOFF_SEC = 0
+xe._CHUNK_SIZE = 262144
+def event(e):
+    if sys.argv[5] == "kill" and e.get("file_done", 0) >= 524288:
+        os._exit(45)
+result = xe.download_engine(progress_cb=event)
+assert result["ok"], result
+"""
+    args = [
+        sys.executable,
+        "-c",
+        script,
+        str(tmp_path),
+        f"http://127.0.0.1:{server.server_port}/",
+        str(len(data)),
+        hashlib.sha256(data).hexdigest(),
+    ]
+    try:
+        first = subprocess.run([*args, "kill"], capture_output=True, timeout=20)
+        assert first.returncode == 45, first.stderr
+        part = tmp_path / "model.pth.part"
+        offset = part.stat().st_size
+        assert 524288 <= offset < len(data)
+        second = subprocess.run([*args, "finish"], capture_output=True, timeout=20)
+        assert second.returncode == 0, second.stderr
+        assert f"bytes={offset}-" in requests
+        assert (tmp_path / "model.pth").read_bytes() == data
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

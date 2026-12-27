@@ -20,3 +20,6 @@ from engine.env_core.diagnostics import *
 from engine.env_core.llama_setup import *
 from engine.env_core.rvc_setup import *
 from engine.env_core.torch_setup import *
+
+# Explicitly re-export private helper used by the GUI targeted installer.
+from engine.env_core.diagnostics import _read_pip_output

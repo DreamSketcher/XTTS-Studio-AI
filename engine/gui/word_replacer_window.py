@@ -96,7 +96,8 @@ def _apply_window_icon(win: tk.Toplevel):
     if os.path.isfile(ico):
         try:
             win.iconbitmap(default=ico)
-            win.after(200, lambda: win.iconbitmap(default=ico))
+            win.iconbitmap(ico)
+            win.after(200, lambda: win.iconbitmap(ico))
         except Exception:
             pass
     try:

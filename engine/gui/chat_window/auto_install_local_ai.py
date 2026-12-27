@@ -23,7 +23,6 @@ import threading
 import traceback
 from typing import Callable, Optional, List
 
-
 # ── Shared process state (живёт, пока жив процесс Python) ──────────────────
 _SHARED_LOCK = threading.Lock()
 _SHARED = {
@@ -185,7 +184,7 @@ class LocalAIInstallController:
         with self._lock:
             if self._running:
                 self._cancelled = True
-        self._log("Отмена операции...")
+        self._log("Отмена запрошена; текущий этап установки должен завершиться до отката.")
 
     def _start_operation(self, kind: str) -> bool:
         with self._lock:
@@ -339,7 +338,13 @@ class LocalAIInstallController:
         except Exception:
             return []
 
-    def install(self, resume: bool = False, model_path: Optional[str] = None):
+    def install(
+        self,
+        resume: bool = False,
+        model_path: Optional[str] = None,
+        *,
+        allow_optional_dependencies=False,
+    ):
         if not self._start_operation("install"):
             self._log("⏳ Уже выполняется другая операция — дождитесь окончания.")
             return
@@ -359,10 +364,18 @@ class LocalAIInstallController:
             try:
                 from engine import env_setup
 
-                env_setup.install_llama_cpp(
-                    progress_cb=self._log, resume=resume, model_path=model_path
+                result = env_setup.install_llama_cpp(
+                    progress_cb=self._log,
+                    resume=resume,
+                    model_path=model_path,
+                    cancel_cb=self.is_cancelled,
+                    allow_optional_dependencies=allow_optional_dependencies,
                 )
-                self._status("llama-cpp-python установлен и работает", "success")
+                if result.get("gpu_smoke_skipped"):
+                    self._status("llama-cpp-python установлен; GPU не проверен", "dim")
+                    self._log("⚠️ Для проверки GPU нужна локальная GGUF-модель")
+                else:
+                    self._status("llama-cpp-python установлен; импорт проверен", "success")
                 self._log("✅ Установка завершена")
             except Exception as e:
                 self._report_error("Ошибка установки llama-cpp-python", e)

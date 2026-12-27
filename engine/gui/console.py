@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """engine/gui/console.py — встроенная консоль единый размер 165, с сохранением позиции"""
+
 import queue
 import sys
 import tkinter as tk
@@ -121,17 +122,13 @@ def _save_console_state():
     try:
         from engine.gui import theme_manager as tm
 
-        data = tm._read_json()
-        data["console_visible"] = bool(console_visible.get()) if console_visible else True
+        data = {"console_visible": bool(console_visible.get()) if console_visible else True}
         try:
             if console_text and console_text.winfo_exists():
                 data["console_scroll_pos"] = console_text.yview()[0]
         except Exception:
             pass
-        with open(tm.THEME_FILE, "w", encoding="utf-8") as f:
-            import json
-
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        tm.save_theme(data)
     except Exception:
         pass
 
@@ -314,12 +311,21 @@ def show_context_menu(event):
             else None
         ),
     )
+    menu.add_command(label=t("console_copy_all"), command=copy_all_console)
     menu.add_separator()
     menu.add_command(label="🗑 " + t("ctx_clear"), command=clear_console)
     try:
         menu.tk_popup(event.x_root, event.y_root)
     finally:
         menu.grab_release()
+
+
+def copy_all_console():
+    try:
+        root.clipboard_clear()
+        root.clipboard_append(console_text.get("1.0", "end-1c"))
+    except Exception:
+        pass
 
 
 def clear_console():

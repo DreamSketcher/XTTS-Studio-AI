@@ -593,6 +593,72 @@ def open_theme_customizer(parent, on_layout_changed=None):
 
     _bind_mousewheel()
 
+    # The switch is applied immediately, independently of the theme Save/Cancel.
+    from engine.gui.theme_manager import get_diagnostics_enabled, set_diagnostics_enabled
+    from engine.diagnostics import emit as diagnostic_emit
+
+    diagnostic_card = TkFrame(scroll_frame, bg=_c("BG_CARD"))
+    diagnostic_card.pack(fill="x", pady=(0, 10))
+    diagnostic_var = tk.BooleanVar(value=get_diagnostics_enabled())
+
+    def _toggle_diagnostics():
+        requested = bool(diagnostic_var.get())
+        if not set_diagnostics_enabled(requested):
+            diagnostic_var.set(not requested)
+            messagebox.showerror(
+                _tr("diagnostics_title"), _tr("diagnostics_save_error"), parent=win
+            )
+            return
+        if requested:
+            try:
+                from engine.gui import console
+
+                if console.console_visible is not None and not console.console_visible.get():
+                    console.toggle_console()
+            except Exception:
+                pass
+            diagnostic_emit("enabled", _tr("diagnostics_enabled_notice"))
+        else:
+            print("[Диагностика] Выключена.")
+
+    try:
+        import customtkinter as ctk
+
+        diagnostic_switch = ctk.CTkSwitch(
+            diagnostic_card,
+            text=_tr("diagnostics_toggle"),
+            variable=diagnostic_var,
+            command=_toggle_diagnostics,
+            fg_color=_c("BG_INPUT"),
+            progress_color=_c("ACCENT"),
+            text_color=_c("TEXT_MAIN"),
+            font=("Segoe UI", 11, "bold"),
+        )
+    except Exception:
+        diagnostic_switch = tk.Checkbutton(
+            diagnostic_card,
+            text=_tr("diagnostics_toggle"),
+            variable=diagnostic_var,
+            command=_toggle_diagnostics,
+            bg=_c("BG_CARD"),
+            fg=_c("TEXT_MAIN"),
+            selectcolor=_c("BG_INPUT"),
+            activebackground=_c("BG_CARD"),
+            activeforeground=_c("TEXT_MAIN"),
+            anchor="w",
+            font=("Segoe UI", 11, "bold"),
+        )
+    diagnostic_switch.pack(anchor="w", padx=12, pady=(10, 4))
+    TkLabel(
+        diagnostic_card,
+        text=_tr("diagnostics_hint"),
+        bg=_c("BG_CARD"),
+        fg=_c("TEXT_DIM"),
+        font=("Segoe UI", 9),
+        wraplength=540,
+        justify="left",
+    ).pack(anchor="w", padx=12, pady=(0, 10))
+
     # Global motion quality affects decorative UI only, never XTTS/RVC/AI logic.
     from engine.gui.motion_profile import get_motion_profile
 

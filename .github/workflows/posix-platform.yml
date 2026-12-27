@@ -1,0 +1,136 @@
+name: POSIX compatibility work in progress
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'engine/audio_tools.py'
+      - 'engine/gui/window_icon.py'
+      - 'engine/gui/main_window.py'
+      - 'images/xtts-icon.png'
+      - 'test/test_posix_icon.py'
+      - 'test/test_posix_launcher.py'
+      - 'Start_XTTS.sh'
+      - 'Start_XTTS.command'
+      - 'engine/tts/**'
+      - 'engine/first_run.py'
+      - 'engine/ffmpeg_setup.py'
+      - 'engine/rvc_*.py'
+      - 'engine/env_core/rvc_setup.py'
+      - 'engine/env_core/fairseq_posix_compat.py'
+      - 'test/test_fairseq_posix_compat.py'
+      - 'tools/ci_rvc_isolated_windows.py'
+      - 'tools/ci_rvc_inference.py'
+      - 'requirements.txt'
+      - 'test/test_audio_tools.py'
+      - 'tools/ci_posix_*.py'
+      - '.github/workflows/posix-platform.yml'
+  workflow_dispatch:
+jobs:
+  audio:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Linux audio tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libsndfile1
+      - name: Install macOS audio tools
+        if: runner.os == 'macOS'
+        run: |
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          command -v ffprobe
+      - run: python -m pip install pytest numpy soundfile pydub num2words langdetect
+      - name: Test platform resolution and real WAV/MP3 export
+        run: |
+          python -m pytest -q test/test_audio_tools.py test/test_posix_icon.py test/test_fairseq_posix_compat.py test/test_posix_launcher.py
+          python tools/ci_posix_audio.py
+        env:
+          PYTHONPATH: .
+  linux-first-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install GUI test dependencies
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth ffmpeg libsndfile1
+      - name: Build the real staged CPU environment on Linux
+        run: python tools/ci_posix_first_run.py
+        env:
+          PYTHONPATH: .
+  macos-first-install:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install audio tools
+        run: command -v ffmpeg >/dev/null || brew install ffmpeg
+      - name: Build and verify the pinned CPU environment on macOS
+        shell: bash
+        run: |
+          set +e
+          python tools/ci_posix_first_run.py > mac-first-run.log 2>&1
+          code=$?
+          tail -n 100 mac-first-run.log
+          if [ "$code" -ne 0 ]; then
+            python -c 'from pathlib import Path; text=Path("mac-first-run.log").read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit "$code"
+          fi
+        env:
+          PYTHONPATH: .
+  macos-isolated-rvc:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install audio tools
+        run: command -v ffmpeg >/dev/null || brew install ffmpeg
+      - name: Test actual isolated RVC installation and CPU conversion
+        shell: bash
+        run: |
+          set +e
+          python tools/ci_rvc_isolated_windows.py > rvc-macos.log 2>&1
+          code=$?
+          tail -n 100 rvc-macos.log
+          if [ "$code" -ne 0 ]; then
+            python -c 'from pathlib import Path; text=Path("rvc-macos.log").read_text(errors="replace"); pos=text.find("Traceback (most recent call last)"); excerpt=text[pos:pos+3500] if pos>=0 else text[-3500:]; print("::error::"+excerpt.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit "$code"
+          fi
+        env:
+          PYTHONPATH: .
+  linux-isolated-rvc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test actual isolated RVC installation and CPU conversion
+        shell: bash
+        run: |
+          set +e
+          python tools/ci_rvc_isolated_windows.py > rvc-linux.log 2>&1
+          code=$?
+          tail -n 100 rvc-linux.log
+          if [ "$code" -ne 0 ]; then
+            python -c 'from pathlib import Path; text=Path("rvc-linux.log").read_text(errors="replace")[-3500:]; print("::error::"+text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit "$code"
+          fi
+        env:
+          PYTHONPATH: .

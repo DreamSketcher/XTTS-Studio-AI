@@ -111,6 +111,7 @@ DEFAULT_THEME = {
     "saved_presets": {},
     # NEW: состояние кнопки повтора аудио-окна
     "audio_repeat_one": False,
+    "diagnostics_enabled": False,
     # ── Расположение интерфейса (patch 2026-07-09) ──
     "sidebar_side": "left",
     "toolbar_order": ["file", "output", "ai", "action"],
@@ -188,6 +189,22 @@ def save_theme(theme_data: dict):
         atomic_write_json(THEME_FILE, out, ensure_ascii=False, indent=2)
     except Exception as e:
         print(f"[ThemeManager] Save error: {e}")
+
+
+def get_diagnostics_enabled() -> bool:
+    """Diagnostic output is opt-in and does not depend on a Tk variable."""
+    return _read_json().get("diagnostics_enabled") is True
+
+
+def set_diagnostics_enabled(enabled: bool) -> bool:
+    try:
+        data = _read_json()
+        data["diagnostics_enabled"] = bool(enabled)
+        atomic_write_json(THEME_FILE, data, ensure_ascii=False, indent=2)
+        return True
+    except Exception as error:
+        print(f"[ThemeManager] Diagnostics setting error: {error}")
+        return False
 
 
 def get_layout_presets() -> dict:

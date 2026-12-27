@@ -1,0 +1,66 @@
+name: Windows RVC selection regression
+on:
+  push:
+    paths:
+      - 'engine/rvc_pipeline.py'
+      - 'engine/rvc_environment.py'
+      - 'engine/rvc_isolated_install.py'
+      - 'engine/rvc_worker.py'
+      - 'engine/rvc_preview.py'
+      - 'engine/gui/presets.py'
+      - 'test/test_rvc_preview_diagnostics.py'
+      - 'test/test_rvc_quality_windows.py'
+      - 'test/test_presets.py'
+      - 'test/test_rvc_isolated.py'
+      - 'engine/rvc_assets.py'
+      - 'engine/resumable_download.py'
+      - 'engine/gui/rvc_assets_dialog.py'
+      - 'test/test_rvc_assets.py'
+      - 'test/test_rvc_setup.py'
+      - 'engine/env_core/rvc_setup.py'
+      - 'test/test_resumable_download.py'
+      - 'test/test_rvc_assets_windows.py'
+      - 'engine/diagnostics.py'
+      - 'engine/rvc_catalog/**'
+      - 'engine/task_manager.py'
+      - 'engine/gui/chat_window/theme_settings.py'
+      - 'engine/gui/theme_manager.py'
+      - 'engine/gui/console.py'
+      - 'engine/gui/rvc_model_dropdown.py'
+      - 'test/test_console_diagnostics.py'
+      - 'test/test_diagnostics_windows.py'
+      - 'test/test_rvc_catalog.py'
+      - 'test/test_console_batching.py'
+      - 'engine/tts/**'
+      - 'engine/gui/rvc_validation.py'
+      - 'engine/gui/generation.py'
+      - 'engine/gui/batch_window.py'
+      - 'i18n.py'
+      - 'test/test_rvc_preflight.py'
+      - 'test/test_rvc_pipeline.py'
+      - 'test/test_generation.py'
+      - '.github/workflows/windows-rvc-preflight.yml'
+  pull_request:
+  workflow_dispatch:
+jobs:
+  preflight:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pytest numpy soundfile pydub num2words langdetect pygame customtkinter tkinterdnd2
+      - name: Verify GUI imports and exercise RVC preflight
+        run: |
+          python -c "import engine.gui.generation"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q --tb=short test/test_rvc_quality_windows.py test/test_presets.py test/test_rvc_preview_diagnostics.py test/test_rvc_isolated.py test/test_rvc_preflight.py test/test_rvc_pipeline.py test/test_rvc_setup.py test/test_rvc_assets.py test/test_resumable_download.py test/test_rvc_assets_windows.py test/test_generation.py test/test_rvc_catalog.py test/test_console_diagnostics.py test/test_diagnostics_windows.py test/test_console_batching.py test/test_theme_manager.py *> pytest-output.txt
+          $code = $LASTEXITCODE
+          $output = Get-Content pytest-output.txt -Raw
+          Write-Host $output
+          if ($code -ne 0) {
+            $encoded = $output.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$encoded"
+            exit $code
+          }

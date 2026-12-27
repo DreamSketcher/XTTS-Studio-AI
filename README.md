@@ -25,6 +25,36 @@
 
 ---
 
+## Linux and macOS: experimental source setup
+
+The published portable application is still Windows-only. Linux and macOS source
+support is **experimental**, not a packaged or signed release. CI exercises CPU
+first installation, real XTTS synthesis and isolated RVC conversion with synthetic
+fixtures, plus WAV/MP3 export; this is not a guarantee for every machine or voice.
+GUI creation is also tested on macOS and on Linux under Xvfb. Apple MPS is an
+experimental, explicit XTTS device choice on macOS: it requires confirmation and
+restart, uses CPU for the spectrogram workaround and PyTorch fallback for unsupported
+operations; RVC remains on CPU. MPS is not guaranteed for every machine or model.
+NVIDIA CUDA wheels and rollback were checked without a GPU, but real NVIDIA inference
+has not been tested because no GPU runner is available.
+
+For CUDA test coverage and real GPU runner requirements, see [NVIDIA CI](docs/NVIDIA_CI.ru.md) (Russian).
+
+For a trial, use a writable checkout, Python 3.11 with `pip` and `tkinter`, and
+install system FFmpeg/ffprobe and libsndfile (for example via your Linux package
+manager; on macOS FFmpeg can be installed with `brew install ffmpeg`). Confirm
+`python3.11 -m tkinter` opens a window, then run `./Start_XTTS.sh` from the
+checkout in a desktop session (or `python3.11 gui.py`). On macOS, `Start_XTTS.command`
+is a Finder entry point when executable permissions and PATH are configured. Set
+`XTTS_PYTHON` to the Python 3.11 executable if it is not named `python3.11` on PATH. The first-run prompt asks before installing pinned
+packages into `python/xtts_env`; allow several gigabytes and an internet connection.
+XTTS model download and its license consent are separate. RVC is optional and
+can use its own environment. Back up your data before trying experimental builds.
+The Windows release updater is disabled on Linux and macOS until a compatible
+signed channel exists. Do not reuse a Windows environment directory on another OS.
+
+---
+
 ## What it is
 
 XTTS Studio runs XTTS v2 locally and provides the surrounding workflow that otherwise has to be assembled by hand:
@@ -88,7 +118,15 @@ It also does not promise that every reference or RVC model will sound good. The 
 - adjust Index, Pitch shift, and f0 method;
 - clear preview cache and leftovers from interrupted downloads.
 
+In quality settings, **A** plays up to the first six seconds of the selected reference and **B** plays that same excerpt after RVC. This compares RVC processing, not a newly synthesized XTTS sample. Preview cache is limited to six variants per model. On a cache miss, B checks auxiliary weights separately from the voice model and asks consent before downloading missing files. Verified weights from the other RVC environment are reused with hardlinks when supported; otherwise the download is offered. Protect, RMS mixing and pitch filtering are optional advanced controls with the previous defaults retained; in this RVC release the filter affects Harvest (3 enables a width-3 median filter, 0–2 disable it).
+
+The console warns about possible clipping, silence, short chunks and abrupt direct joins. These checks are heuristic. The optional join-smoothing setting is off by default; when enabled, short edge fades are applied only to detected discontinuities at joins without pauses. Listen to the result: the feature preserves duration but may affect sound near a join.
+
 > Index is meaningful only when a matching `.index` exists. RVC changes the timbre of generated audio, but it does not repair poor base-XTTS pronunciation.
+
+### 🔍 Diagnostic trace
+
+Enable **Diagnostic trace in console** in theme settings and repeat the action; the console context menu can copy the entire log. Turn it off afterwards. RVC preview events share an `id` and cover cache, audio preparation, asset verification, isolated worker progress, errors and playback. `hit=True` means the cached preview was used rather than a fresh conversion. The trace can contain local paths, model names and exception details, so review it before sharing; third-party errors may contain personal information. Speech text is not intentionally included in diagnostic events.
 
 ### 📚 Produce long-form narration
 
@@ -98,6 +136,8 @@ It also does not promise that every reference or RVC model will sound good. The 
 - smart pauses, prosody, trim, and de-esser;
 - batch processing for multiple TXT files;
 - sequential queue with cancellation.
+
+QC is heuristic and does not guarantee transcript accuracy. If every attempt for a chunk fails QC, the job stops with an error: check the text and reference, or deliberately disable QC in the preset. A failed enabled RVC conversion also stops the job rather than presenting unconverted speech as the requested output. Cancellation waits for the current model call to finish. Published audio never overwrites an existing file; atomic publication requires a filesystem that supports hard links.
 
 ### 📝 Prepare text for speech
 
@@ -197,9 +237,25 @@ Heavy optional components are installed into portable `python/xtts_env`, not sys
 
 ## Installation
 
-1. Download the portable archive from [GitHub Releases](https://github.com/DreamSketcher/XTTS-Studio-AI/releases).
+> **First start without Python.** Run `XTTS Studio.exe` or `Start_XTTS.bat` from the fully extracted application directory. When `python\runtime\python.exe` is missing, the script asks permission to download pinned Python 3.11.18 (~49 MB) from the python-build-standalone GitHub release, verifies SHA-256 and checks pip and Tk. It does not overwrite an existing runtime directory. After CPML consent, the app offers to install pinned base packages and CPU PyTorch into a staged environment; this can require several gigabytes and building some packages from source. After successful checks, a missing XTTS v2 model is offered separately (~1.9 GB). Declining stops the respective installation. RVC and llama.cpp remain optional and are installed separately on request. This new path still needs testing on real Windows with real network packages.
+>
+> **TTS and Visual C++ on Windows.** First setup keeps TTS 0.22.0: it downloads the official CPython 3.11 wheel from PyPI, verifies SHA-256 and the absence of native binaries, then adapts its compatibility tag for Windows. When the Cython module is absent TTS uses its own NumPy fallback, which does not need the Microsoft C++ compiler. Other source packages may still require build tools. TTS repair uses the same wheel; if files are locked by another process, close the application and retry recovery.
+
+> **c10.dll / WinError 126.** PyTorch needs the Microsoft Visual C++ Redistributable **x64**, which is a runtime, not a compiler. If required DLLs are missing, the app offers the [official Microsoft installer](https://aka.ms/vs/17/release/vc_redist.x64.exe). Install it and start the app again (restart Windows if the installer requests it). WinError 126 can also have other causes; keep the log if updating the runtime does not help.
+
+> **Progress and resume.** The Python installer shows the current stage, downloaded size and percentage. Pause/Resume preserves the partial archive; after an interruption, press Resume or restart the installer. Downloads resume if the server supports Range, otherwise they restart. FFmpeg also supports pause, cancellation with a retained partial file and retry. XTTS model downloads have pause and retain `.part` files; saved bytes are displayed on restart but remain unverified until the download passes its integrity check. If a server ignores Range, the existing prefix is preserved while the response is re-read and compared, so that prefix must be transferred again. A mismatched prefix stops without deleting the partial file. A file that fails its final check is kept separately as `.part.invalid-*`. Size and SHA-256 are checked before installation. Pause takes effect after the current network read (up to its timeout); extraction and verification cannot be interrupted. Pip installation shows a log and activity animation but does not support safe pause: pip may reuse its cache on retry, but per-package resume is not guaranteed.
+>
+> If setup reports another installation, find its window and wait. Older versions could run the installer without a window: in Task Manager inspect the PowerShell command line and terminate only the process running `bootstrap_runtime.ps1` if it is actually stuck. Do not delete `.runtime-bootstrap.lock`; the OS releases the lock when its process exits.
+
+> **If setup fails:** record the error dialog and check local logs: `logs/bootstrap_runtime_error.log` (Python setup), `logs/startup_recovery_error.log` and `logs/recovery_pip_output.log` (dependencies), and `logs/launcher_output.log` (process output). Logs may not be created if the folder is unwritable; alternatively run `Start_XTTS.bat` to see console output. Logs may contain local paths; review them before sharing.
+
+> Package versions are pinned but package hashes are not checked; build dependencies may be downloaded separately. FFmpeg/ffprobe 6.1.1 (for MP3) are offered separately (~59 MB, both files SHA-256 checked); a nearly complete archive from the previous version can still be resumed; WAV remains available if declined. Optional llama.cpp installation offers its missing dependencies, including `diskcache` 5.6.3: CVE-2025-69872 makes caches writable by untrusted users unsafe. The application does not use its own diskcache cache.
+>
+> Alternatively, [release v1.1.100](https://github.com/DreamSketcher/XTTS-Studio-AI/releases/tag/v1.1.100) offers `XTTS.Studio.7z.001` and `XTTS.Studio.7z.002`; place both together and extract `.001` using 7-Zip. The old small `XTTS-Studio-portable.zip` and new `XTTS-Studio-update.zip` are update archives, not complete builds with Python. The multipart archive has not been verified here on a new PC.
+
+1. Unpack the source tree containing this change, or both parts of the full archive above.
 2. Unpack it into a path without Cyrillic characters.
-3. Run `XTTS Studio.exe`.
+3. Run `Start_XTTS.bat` for first-time setup, or `XTTS Studio.exe` when the runtime is already present.
 4. Select a reference and generate a short test sentence.
 5. Start a chapter or batch only after the short test succeeds.
 
@@ -219,7 +275,7 @@ The build runs on CPU immediately. For a compatible NVIDIA GPU, install the CUDA
 
 ## What `XTTS Studio.exe` is
 
-`XTTS Studio.exe` is a lightweight launcher wrapper converted from the startup batch script and packaged with the application icon for user convenience. It does not contain heavy AI models or source logic, but it stores the runtime launch environment configuration, paths to `python\runtime\python.exe` and `gui.py`, and startup parameters.
+`XTTS Studio.exe` is a lightweight Windows launcher that offers to bootstrap Python when the runtime is missing. It does not contain heavy AI models or source logic, but it stores the runtime launch environment configuration, paths to `python\runtime\python.exe` and `gui.py`, and startup parameters.
 
 The launcher is tracked in Git (`!XTTS Studio.exe` in `.gitignore`) and included in release update payloads (`json/version.json`). If the portable folder layout or runtime paths ever change in future updates, the launcher executable is automatically updated on client machines. All application settings, theme configurations, and release manifests live under the `json/` directory.
 
