@@ -27,15 +27,10 @@ def tmp_env(tmp_path, monkeypatch):
 
 class TestBuildConstraints:
     def test_build_with_installed(self, tmp_env, monkeypatch):
-        # мок importlib.metadata.version
-        def fake_version(name):
-            if name.lower() == "torch":
-                return "2.11.0+cu128"
-            if name.lower() == "numpy":
-                return "1.26.4"
-            raise Exception("not installed")
-
-        monkeypatch.setattr("importlib.metadata.version", fake_version)
+        for name, version in (("torch", "2.11.0+cu128"), ("numpy", "1.26.4")):
+            dist = tmp_env["site"] / f"{name}-{version}.dist-info"
+            dist.mkdir()
+            (dist / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n")
 
         frozen = {
             "torch": "torch==2.11.0",
@@ -51,24 +46,15 @@ class TestBuildConstraints:
 
 class TestDetectTorchVariant:
     def test_from_metadata(self, tmp_env, monkeypatch):
-        def fake_version(name):
-            if name == "torch":
-                return "2.11.0+cu128"
-            raise Exception()
-
-        monkeypatch.setattr("importlib.metadata.version", fake_version)
-
-        variant = rvc._detect_installed_torch_variant(tmp_env["site"])
-        assert variant == "cu128"
-
-        def fake_version_cpu(name):
-            if name == "torch":
-                return "2.11.0+cpu"
-            raise Exception()
-
-        monkeypatch.setattr("importlib.metadata.version", fake_version_cpu)
-        variant2 = rvc._detect_installed_torch_variant(tmp_env["site"])
-        assert variant2 == "cpu"
+        dist = tmp_env["site"] / "torch-2.11.0.dist-info"
+        dist.mkdir()
+        metadata = dist / "METADATA"
+        metadata.write_text("Name: torch\nVersion: 2.11.0+cu128\n")
+        assert rvc._detect_installed_torch_variant(tmp_env["site"]) == "cu128"
+        metadata.write_text("Name: torch\nVersion: 2.2.2+cu121\n")
+        assert rvc._detect_installed_torch_variant(tmp_env["site"]) == "cu121"
+        metadata.write_text("Name: torch\nVersion: 2.2.2+cpu\n")
+        assert rvc._detect_installed_torch_variant(tmp_env["site"]) == "cpu"
 
     def test_not_installed(self, tmp_env, monkeypatch):
         monkeypatch.setattr(
@@ -180,7 +166,7 @@ class TestInstallWithRetry:
 class TestRvcStatus:
     def test_installed(self, monkeypatch):
         def fake_run(*a, **kw):
-            return MagicMock(returncode=0, stdout="OK", stderr="")
+            return MagicMock(returncode=0, stdout="RVC_OK", stderr="")
 
         monkeypatch.setattr(rvc.subprocess, "run", fake_run)
 
@@ -189,9 +175,91 @@ class TestRvcStatus:
 
     def test_not_installed(self, monkeypatch):
         def fake_run(*a, **kw):
-            return MagicMock(returncode=1, stdout="FAIL=No module", stderr="")
+            return MagicMock(returncode=1, stdout="RVC_FAIL=No module", stderr="")
 
         monkeypatch.setattr(rvc.subprocess, "run", fake_run)
 
         status = rvc.rvc_status()
         assert status["installed"] is False
+
+
+def test_windows_fairseq_wheel_is_verified_and_reused(tmp_path, monkeypatch):
+    import hashlib
+    import io
+
+    content = b"verified wheel bytes"
+    name = "fairseq-0.12.3.1-cp311-cp311-win_amd64.whl"
+    monkeypatch.setitem(rvc._FAIRSEQ_WHEELS, "3.11", (name, hashlib.sha256(content).hexdigest()))
+    calls = []
+
+    def download(request, timeout):
+        calls.append(request.full_url)
+        return io.BytesIO(content)
+
+    monkeypatch.setattr(rvc.urllib.request, "urlopen", download)
+    path = Path(rvc._download_fairseq_wheel("3.11", str(tmp_path)))
+    assert path.read_bytes() == content
+    assert calls == [rvc._FAIRSEQ_RELEASE + name]
+    assert rvc._download_fairseq_wheel("3.11", str(tmp_path)) == str(path)
+    assert len(calls) == 1
+
+
+def test_bad_or_unsupported_fairseq_wheel_never_reaches_install(tmp_path, monkeypatch):
+    import io
+
+    monkeypatch.setitem(rvc._FAIRSEQ_WHEELS, "3.11", ("fairseq.whl", "0" * 64))
+    monkeypatch.setattr(rvc.urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(b"wrong"))
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        rvc._download_fairseq_wheel("3.11", str(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+    with pytest.raises(RuntimeError, match="нет проверенной|Нет проверенной"):
+        rvc._download_fairseq_wheel("3.13", str(tmp_path))
+
+
+def test_rvc_wheel_download_is_pinned_to_expected_bytes(tmp_path, monkeypatch):
+    import hashlib
+    import io
+
+    data = b"rvc-wheel"
+    monkeypatch.setattr(rvc.urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(data))
+    wheel = rvc._download_verified_wheel(
+        rvc._RVC_WHEEL_URL, rvc._RVC_WHEEL, hashlib.sha256(data).hexdigest(), str(tmp_path)
+    )
+    assert Path(wheel).read_bytes() == data
+    Path(wheel).write_bytes(b"wrong")
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        rvc._download_verified_wheel(rvc._RVC_WHEEL_URL, rvc._RVC_WHEEL, "0" * 64, str(tmp_path))
+    assert Path(wheel).read_bytes() == b"wrong"
+
+
+def test_uninstall_and_reinstall_preserve_rvc_weights_and_partial_data(tmp_path):
+    package = tmp_path / "rvc_python"
+    base = package / "base_model"
+    base.mkdir(parents=True)
+    (base / "hubert_base.pt").write_bytes(b"weights")
+    (base / "rmvpe.pt.part").write_bytes(b"incomplete")
+    (package / "infer.py").write_text("code")
+    rvc._uninstall_rvc(site_packages=str(tmp_path))
+    assert not package.exists()
+    backup = tmp_path / rvc._RVC_ASSET_BACKUP
+    assert (backup / "hubert_base.pt").read_bytes() == b"weights"
+    assert (backup / "rmvpe.pt.part").read_bytes() == b"incomplete"
+    package.mkdir()
+    rvc._restore_rvc_assets(str(tmp_path))
+    assert (base / "rmvpe.pt.part").read_bytes() == b"incomplete"
+    assert not backup.exists()
+
+
+def test_rvc_asset_backup_conflicts_fail_without_removing_either_copy(tmp_path):
+    base = tmp_path / "rvc_python" / "base_model"
+    base.mkdir(parents=True)
+    (base / "x").write_bytes(b"original")
+    backup = tmp_path / rvc._RVC_ASSET_BACKUP
+    backup.mkdir()
+    (backup / "x").write_bytes(b"saved")
+    with pytest.raises(RuntimeError, match="Две копии"):
+        rvc._uninstall_rvc(site_packages=str(tmp_path))
+    with pytest.raises(RuntimeError, match="путь занят"):
+        rvc._restore_rvc_assets(str(tmp_path))
+    assert (base / "x").read_bytes() == b"original"
+    assert (backup / "x").read_bytes() == b"saved"

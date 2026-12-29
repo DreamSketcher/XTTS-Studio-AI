@@ -94,3 +94,10 @@ def test_set_is_atomic_via_tmp_file(consent_env):
     assert not os.path.exists(str(consent_env) + ".tmp")
     record = json.loads(consent_env.read_text(encoding="utf-8"))
     assert record["agreed"] is True
+
+
+@pytest.mark.parametrize("value", ["true", "false", 1, 0, None, [], {}])
+def test_non_boolean_record_does_not_grant_consent(consent_env, value):
+    consent_env.parent.mkdir(parents=True)
+    consent_env.write_text(json.dumps({"agreed": value}), encoding="utf-8")
+    assert not is_coqui_tos_agreed()

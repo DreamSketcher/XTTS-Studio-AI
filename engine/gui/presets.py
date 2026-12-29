@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """engine/gui/presets.py — пресеты качества с RVC и ограниченным скроллом без overscroll."""
+
 import hashlib
 import os
 import tempfile
 import threading
+import uuid
 import tkinter as tk
 
 import customtkinter as ctk
@@ -15,6 +17,7 @@ except ImportError:
 
 from i18n import t
 from engine.paths import BASE_DIR
+from engine.diagnostics import emit as diagnostic_emit
 
 try:
     from engine.paths import ICON_PATH
@@ -87,6 +90,7 @@ def build_quality_params():
     quality_params = {
         "Высокое качество": {
             "qc_enabled": tk.BooleanVar(value=True),
+            "declick_joins": tk.BooleanVar(value=False),
             "temperature": tk.DoubleVar(value=0.70),
             "top_p": tk.DoubleVar(value=0.30),
             "top_k": tk.IntVar(value=80),
@@ -105,9 +109,13 @@ def build_quality_params():
             "rvc_index_rate": tk.DoubleVar(value=0.75),
             "rvc_pitch_shift": tk.IntVar(value=0),
             "rvc_f0_method": tk.StringVar(value="rmvpe"),
+            "rvc_protect": tk.DoubleVar(value=0.33),
+            "rvc_rms_mix_rate": tk.DoubleVar(value=0.25),
+            "rvc_filter_radius": tk.IntVar(value=3),
         },
         "Нарратив": {
             "qc_enabled": tk.BooleanVar(value=True),
+            "declick_joins": tk.BooleanVar(value=False),
             "temperature": tk.DoubleVar(value=0.75),
             "top_p": tk.DoubleVar(value=0.25),
             "top_k": tk.IntVar(value=85),
@@ -126,9 +134,13 @@ def build_quality_params():
             "rvc_index_rate": tk.DoubleVar(value=0.85),
             "rvc_pitch_shift": tk.IntVar(value=0),
             "rvc_f0_method": tk.StringVar(value="rmvpe"),
+            "rvc_protect": tk.DoubleVar(value=0.33),
+            "rvc_rms_mix_rate": tk.DoubleVar(value=0.25),
+            "rvc_filter_radius": tk.IntVar(value=3),
         },
         "Динамика": {
             "qc_enabled": tk.BooleanVar(value=True),
+            "declick_joins": tk.BooleanVar(value=False),
             "temperature": tk.DoubleVar(value=0.82),
             "top_p": tk.DoubleVar(value=0.20),
             "top_k": tk.IntVar(value=100),
@@ -147,9 +159,13 @@ def build_quality_params():
             "rvc_index_rate": tk.DoubleVar(value=0.65),
             "rvc_pitch_shift": tk.IntVar(value=0),
             "rvc_f0_method": tk.StringVar(value="pm"),
+            "rvc_protect": tk.DoubleVar(value=0.33),
+            "rvc_rms_mix_rate": tk.DoubleVar(value=0.25),
+            "rvc_filter_radius": tk.IntVar(value=3),
         },
         "Экспрессия": {
             "qc_enabled": tk.BooleanVar(value=True),
+            "declick_joins": tk.BooleanVar(value=False),
             "temperature": tk.DoubleVar(value=0.88),
             "top_p": tk.DoubleVar(value=0.30),
             "top_k": tk.IntVar(value=90),
@@ -168,6 +184,9 @@ def build_quality_params():
             "rvc_index_rate": tk.DoubleVar(value=0.75),
             "rvc_pitch_shift": tk.IntVar(value=0),
             "rvc_f0_method": tk.StringVar(value="harvest"),
+            "rvc_protect": tk.DoubleVar(value=0.33),
+            "rvc_rms_mix_rate": tk.DoubleVar(value=0.25),
+            "rvc_filter_radius": tk.IntVar(value=3),
         },
     }
     PRESET_DESCRIPTIONS = {
@@ -192,7 +211,8 @@ def _apply_window_icon(win):
     if os.path.isfile(ico):
         try:
             win.iconbitmap(default=ico)
-            win.after(200, lambda: win.iconbitmap(default=ico))
+            win.iconbitmap(ico)
+            win.after(200, lambda: win.iconbitmap(ico))
         except Exception:
             pass
     try:
@@ -670,6 +690,7 @@ def open_quality_settings(preset_name):
         "loading": False,
         "playing": False,
         "token": 0,
+        "play_token": 0,
         "path": None,
     }
     parameter_preview_btn = CompatCTkButton(
@@ -690,6 +711,22 @@ def open_quality_settings(preset_name):
         parameter_preview_btn,
         t("tip_rvc_parameter_preview"),
     )
+
+    source_preview_btn = CompatCTkButton(
+        model_row,
+        text="A",
+        command=lambda: _play_source_preview(),
+        width=scaled_size(30, min_size=28),
+        height=scaled_size(30, min_size=28),
+        corner_radius=8,
+        fg_color=Colors.BG_INPUT,
+        hover_color=Colors.BG_HOVER,
+        text_color=Colors.TEXT_MAIN,
+        font=("Segoe UI", scaled_font_size(10)),
+        state="disabled",
+    )
+    source_preview_btn.pack(side="right", padx=(0, 6))
+    ToolTip(source_preview_btn, t("tip_rvc_preview_source"))
 
     index_scale, lbl_index_title, lbl_index_val = _slider_row(
         rvc_controls,
@@ -746,6 +783,36 @@ def open_quality_settings(preset_name):
     f0_menu.pack(side="right")
     ToolTip(f0_menu, "Метод Pitch (f0) для RVC")
 
+    advanced_label = tk.Label(
+        rvc_controls,
+        text=t("rvc_advanced_title"),
+        bg=Colors.BG_CARD,
+        fg=Colors.TEXT_MAIN,
+        font=("Segoe UI", scaled_font_size(10), "bold"),
+    )
+    advanced_label.pack(anchor="w", pady=(12, 2))
+    protect_scale, protect_title, protect_value = _slider_row(
+        rvc_controls,
+        t("rvc_protect_label"),
+        params["rvc_protect"],
+        0,
+        0.5,
+        0.01,
+        t("rvc_protect_tip"),
+    )
+    rms_scale, rms_title, rms_value = _slider_row(
+        rvc_controls, t("rvc_rms_label"), params["rvc_rms_mix_rate"], 0, 1, 0.05, t("rvc_rms_tip")
+    )
+    radius_scale, radius_title, radius_value = _slider_row(
+        rvc_controls,
+        t("rvc_filter_label"),
+        params["rvc_filter_radius"],
+        0,
+        3,
+        1,
+        t("rvc_filter_tip"),
+    )
+
     def _update_parameter_preview_button():
         try:
             model_name = str(params["rvc_model"].get() or "")
@@ -758,11 +825,18 @@ def open_quality_settings(preset_name):
             )
             loading = parameter_preview_state["loading"]
             playing = parameter_preview_state["playing"]
+            source_playing = playing and str(parameter_preview_state.get("path") or "").endswith(
+                ".source.wav"
+            )
             parameter_preview_btn.configure(
-                text="…" if loading else ("■" if playing else "▶"),
+                text="…" if loading else ("■" if playing and not source_playing else "B"),
                 state="normal" if available and not loading else "disabled",
                 fg_color=Colors.BG_ACTIVE if playing else Colors.BG_INPUT,
                 hover_color="#a3342e" if playing else Colors.BG_HOVER,
+            )
+            source_preview_btn.configure(
+                text="■" if source_playing else "A",
+                state="normal" if available and not loading else "disabled",
             )
         except Exception:
             pass
@@ -794,6 +868,9 @@ def open_quality_settings(preset_name):
         index_rate = float(params["rvc_index_rate"].get())
         pitch_shift = int(params["rvc_pitch_shift"].get())
         f0_method = str(params["rvc_f0_method"].get() or "rmvpe")
+        protect = float(params["rvc_protect"].get())
+        rms_mix_rate = float(params["rvc_rms_mix_rate"].get())
+        filter_radius = int(params["rvc_filter_radius"].get())
         reference_stat = os.stat(reference_path)
         model_stat = os.stat(model_path)
         index_path = os.path.join(
@@ -817,6 +894,9 @@ def open_quality_settings(preset_name):
                 f"{index_rate:.4f}",
                 str(pitch_shift),
                 f0_method,
+                f"protect={protect:.4f}",
+                f"rms={rms_mix_rate:.4f}",
+                f"filter={filter_radius}",
                 "source_seconds=6",
             ]
         )
@@ -832,12 +912,19 @@ def open_quality_settings(preset_name):
             "index_rate": index_rate,
             "pitch_shift": pitch_shift,
             "f0_method": f0_method,
+            "protect": protect,
+            "rms_mix_rate": rms_mix_rate,
+            "filter_radius": filter_radius,
             "fingerprint": fingerprint,
             "cache_path": cache_path,
         }, None
 
-    def _prepare_parameter_preview_source(reference_path, seconds=6.0):
+    def _prepare_parameter_preview_source(reference_path, seconds=6.0, trace_id=""):
         if sf is None:
+            diagnostic_emit(
+                "RVC preview audio metadata",
+                f"id={trace_id}; soundfile unavailable; using original",
+            )
             return reference_path, None
         temp_handle = tempfile.NamedTemporaryFile(
             prefix="xtts_rvc_parameter_source_",
@@ -848,6 +935,10 @@ def open_quality_settings(preset_name):
         temp_handle.close()
         try:
             with sf.SoundFile(reference_path, "r") as source:
+                diagnostic_emit(
+                    "RVC preview audio metadata",
+                    f"id={trace_id}; sample_rate={source.samplerate}; channels={source.channels}; frames={source.frames}; format={source.format}",
+                )
                 frame_count = min(
                     source.frames,
                     max(1, int(source.samplerate * float(seconds))),
@@ -867,7 +958,12 @@ def open_quality_settings(preset_name):
                     subtype="PCM_16",
                 )
             return temp_path, temp_path
-        except Exception:
+        except Exception as error:
+            diagnostic_emit(
+                "RVC preview audio preparation fallback",
+                f"id={trace_id}; using original reference",
+                error=error,
+            )
             try:
                 os.remove(temp_path)
             except Exception:
@@ -875,38 +971,68 @@ def open_quality_settings(preset_name):
             return reference_path, None
 
     def _on_parameter_preview_player_state(playing):
+        diagnostic_emit(
+            "RVC preview playback state",
+            f"id={parameter_preview_state.get('trace_id', '')}; playing={bool(playing)}; path={parameter_preview_state.get('path')!r}",
+        )
         parameter_preview_state["playing"] = bool(playing)
         if not playing:
             parameter_preview_state["path"] = None
         _update_parameter_preview_button()
         if playing:
-            _safe_call(
-                set_status,
-                t(
-                    "status_rvc_parameter_preview_playing",
-                    params["rvc_model"].get(),
-                ),
-            )
+            if str(parameter_preview_state.get("path") or "").endswith(".source.wav"):
+                _safe_call(set_status, t("status_rvc_preview_source_playing"))
+            else:
+                _safe_call(
+                    set_status, t("status_rvc_parameter_preview_playing", params["rvc_model"].get())
+                )
 
-    def _play_parameter_preview(path):
+    def _play_parameter_preview(path, trace_id=""):
         try:
             from engine.gui import player as shared_player
+
+            size = os.path.getsize(path) if os.path.isfile(path) else None
+            mixer = None
+            try:
+                mixer = shared_player.pygame.mixer.get_init() if shared_player.PYGAME_OK else None
+            except Exception:
+                pass
+            diagnostic_emit(
+                "RVC preview playback request",
+                f"id={trace_id}; path={path!r}; size={size}; pygame_available={shared_player.PYGAME_OK}; mixer={mixer!r}",
+            )
+
+            parameter_preview_state["play_token"] += 1
+            play_token = parameter_preview_state["play_token"]
 
             def on_state_change(playing):
                 try:
                     win.after(
                         0,
-                        lambda: _on_parameter_preview_player_state(bool(playing)),
+                        lambda: (
+                            _on_parameter_preview_player_state(bool(playing))
+                            if play_token == parameter_preview_state["play_token"]
+                            else None
+                        ),
                     )
-                except Exception:
-                    pass
+                except Exception as error:
+                    diagnostic_emit(
+                        "RVC preview playback callback failed", f"id={trace_id}", error=error
+                    )
 
             parameter_preview_state["path"] = path
-            shared_player.play_rvc_preview(
+            parameter_preview_state["trace_id"] = trace_id
+            started = shared_player.play_rvc_preview(
                 path,
                 on_state_change=on_state_change,
             )
+            diagnostic_emit(
+                "RVC preview playback dispatched", f"id={trace_id}; started={started!r}"
+            )
         except Exception as error:
+            diagnostic_emit(
+                "RVC preview playback failed", f"id={trace_id}; path={path!r}", error=error
+            )
             parameter_preview_state["playing"] = False
             parameter_preview_state["path"] = None
             _update_parameter_preview_button()
@@ -915,8 +1041,13 @@ def open_quality_settings(preset_name):
                 t("status_rvc_parameter_preview_failed", error),
             )
 
-    def _finish_parameter_preview(token, request, ok, error=None):
+    def _finish_parameter_preview(token, request, ok, error=None, trace_id=""):
+        diagnostic_emit(
+            "RVC preview UI completion",
+            f"id={trace_id}; token={token}; current_token={parameter_preview_state['token']}; ok={ok}; error={error!r}",
+        )
         if token != parameter_preview_state["token"]:
+            diagnostic_emit("RVC preview ignored", f"id={trace_id}; reason=obsolete-token")
             return
         parameter_preview_state["loading"] = False
         _update_parameter_preview_button()
@@ -927,16 +1058,28 @@ def open_quality_settings(preset_name):
             )
             return
 
-        current_request, _reason = _build_parameter_preview_request()
-        if current_request is None or current_request["fingerprint"] != request["fingerprint"]:
-            _safe_call(set_status, t("status_rvc_parameter_preview_stale"))
-            return
-        _play_parameter_preview(request["cache_path"])
+        try:
+            current_request, reason = _build_parameter_preview_request()
+            if current_request is None or current_request["fingerprint"] != request["fingerprint"]:
+                diagnostic_emit(
+                    "RVC preview ignored",
+                    f"id={trace_id}; reason=selection-changed; missing={reason!r}",
+                )
+                _safe_call(set_status, t("status_rvc_parameter_preview_stale"))
+                return
+            _play_parameter_preview(request["cache_path"], trace_id)
+        except Exception as error:
+            diagnostic_emit("RVC preview UI completion failed", f"id={trace_id}", error=error)
+            _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
 
-    def _start_parameter_preview_render(request):
+    def _start_parameter_preview_render(request, trace_id):
         parameter_preview_state["loading"] = True
         parameter_preview_state["token"] += 1
         token = parameter_preview_state["token"]
+        diagnostic_emit(
+            "RVC preview requested",
+            f"id={trace_id}; model={request['model_name']!r}; reference={request['reference_path']!r}",
+        )
         _update_parameter_preview_button()
         _safe_call(
             set_status,
@@ -950,64 +1093,117 @@ def open_quality_settings(preset_name):
         )
 
         def worker():
-            source_path = request["reference_path"]
-            temp_source = None
-            part_path = request["cache_path"] + ".part.wav"
+            from engine.rvc_preview import render_parameter_preview
+
             ok = False
             error = None
             try:
-                source_path, temp_source = _prepare_parameter_preview_source(
-                    request["reference_path"]
-                )
-                try:
-                    if os.path.isfile(part_path):
-                        os.remove(part_path)
-                except Exception:
-                    pass
+                diagnostic_emit("RVC preview processor", f"id={trace_id}; initializing")
                 from engine.tts import get_rvc_processor
 
                 processor = get_rvc_processor()
-                processor.run_inference_via_lib(
-                    input_path=source_path,
-                    output_path=part_path,
-                    model_name=request["model_name"],
-                    index_rate=request["index_rate"],
-                    pitch_shift=request["pitch_shift"],
-                    f0_method=request["f0_method"],
-                )
-                if not os.path.isfile(part_path):
-                    raise RuntimeError("RVC preview output was not created")
-                os.replace(part_path, request["cache_path"])
-                rvc_catalog.prune_parameter_preview_cache(
-                    request["model_name"],
-                    keep=6,
+                diagnostic_emit("RVC preview processor", f"id={trace_id}; ready")
+                render_parameter_preview(
+                    request,
+                    processor,
+                    lambda path: _prepare_parameter_preview_source(path, trace_id=trace_id),
+                    rvc_catalog.prune_parameter_preview_cache,
+                    trace_id,
                 )
                 ok = True
             except Exception as exc:
                 error = str(exc)
-            finally:
-                for temporary_path in (temp_source, part_path):
-                    if not temporary_path:
-                        continue
-                    try:
-                        if os.path.isfile(temporary_path):
-                            os.remove(temporary_path)
-                    except Exception:
-                        pass
+                # The rendering helper reports conversion exceptions; this also
+                # covers a failure while obtaining the processor.
+                diagnostic_emit(
+                    "RVC preview worker failed", f"id={trace_id}; error={exc}", error=exc
+                )
             try:
                 win.after(
                     0,
-                    lambda: _finish_parameter_preview(token, request, ok, error),
+                    lambda: _finish_parameter_preview(token, request, ok, error, trace_id),
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostic_emit(
+                    "RVC preview UI dispatch failed",
+                    f"id={trace_id}; window may be closed",
+                    error=exc,
+                )
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _toggle_parameter_preview():
+    def _play_source_preview():
+        trace_id = uuid.uuid4().hex[:12]
+        diagnostic_emit(
+            "RVC preview A button",
+            f"id={trace_id}; loading={parameter_preview_state['loading']}; playing={parameter_preview_state['playing']}",
+        )
         if parameter_preview_state["loading"]:
+            diagnostic_emit("RVC preview ignored", f"id={trace_id}; reason=already-loading")
             return
         if parameter_preview_state["playing"]:
+            from engine.gui import player as shared_player
+
+            same_source = str(parameter_preview_state.get("path") or "").endswith(".source.wav")
+            shared_player.stop_rvc_preview()
+            if same_source:
+                return
+        try:
+            request, reason = _build_parameter_preview_request()
+        except Exception as error:
+            diagnostic_emit("RVC preview request failed", f"id={trace_id}", error=error)
+            _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
+            return
+        if request is None:
+            diagnostic_emit("RVC preview unavailable", f"id={trace_id}; reason={reason}")
+            key = (
+                "status_rvc_parameter_preview_no_reference"
+                if reason == "reference"
+                else "status_rvc_parameter_preview_no_model"
+            )
+            _safe_call(set_status, t(key))
+            return
+        source_cache = request["cache_path"] + ".source.wav"
+        cached = os.path.isfile(source_cache)
+        diagnostic_emit(
+            "RVC preview source cache", f"id={trace_id}; path={source_cache!r}; hit={cached}"
+        )
+        if not cached:
+            # Prepare the same bounded reference used by B, without launching RVC.
+            temp = None
+            try:
+                source, temp = _prepare_parameter_preview_source(
+                    request["reference_path"], trace_id=trace_id
+                )
+                import shutil
+
+                shutil.copyfile(source, source_cache + ".part")
+                os.replace(source_cache + ".part", source_cache)
+                rvc_catalog.prune_parameter_preview_cache(request["model_name"], keep=6)
+            except Exception as error:
+                diagnostic_emit("RVC source preview failed", f"id={trace_id}", error=error)
+                _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
+                return
+            finally:
+                for path in (temp, source_cache + ".part"):
+                    if path:
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+        _play_parameter_preview(source_cache, trace_id)
+
+    def _toggle_parameter_preview():
+        trace_id = uuid.uuid4().hex[:12]
+        diagnostic_emit(
+            "RVC preview B button",
+            f"id={trace_id}; loading={parameter_preview_state['loading']}; playing={parameter_preview_state['playing']}",
+        )
+        if parameter_preview_state["loading"]:
+            diagnostic_emit("RVC preview ignored", f"id={trace_id}; reason=already-loading")
+            return
+        if parameter_preview_state["playing"]:
+            was_source = str(parameter_preview_state.get("path") or "").endswith(".source.wav")
             try:
                 from engine.gui import player as shared_player
 
@@ -1016,10 +1212,17 @@ def open_quality_settings(preset_name):
                 parameter_preview_state["playing"] = False
                 parameter_preview_state["path"] = None
                 _update_parameter_preview_button()
-            return
+            if not was_source:
+                return
 
-        request, reason = _build_parameter_preview_request()
+        try:
+            request, reason = _build_parameter_preview_request()
+        except Exception as error:
+            diagnostic_emit("RVC preview request failed", f"id={trace_id}", error=error)
+            _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
+            return
         if request is None:
+            diagnostic_emit("RVC preview unavailable", f"id={trace_id}; reason={reason}")
             key = (
                 "status_rvc_parameter_preview_no_reference"
                 if reason == "reference"
@@ -1032,10 +1235,59 @@ def open_quality_settings(preset_name):
             cached_ready = os.path.isfile(cache_path) and os.path.getsize(cache_path) > 44
         except Exception:
             cached_ready = False
+        diagnostic_emit(
+            "RVC preview cache",
+            f"id={trace_id}; path={cache_path!r}; hit={cached_ready}; fingerprint={request['fingerprint'][:16]}",
+        )
         if cached_ready:
-            _play_parameter_preview(cache_path)
+            diagnostic_emit(
+                "RVC preview cache hit",
+                f"id={trace_id}; model={request['model_name']!r}; path={cache_path!r}",
+            )
+            _play_parameter_preview(cache_path, trace_id)
             return
-        _start_parameter_preview_render(request)
+        # Preview previously bypassed the generation preflight, so missing
+        # auxiliary weights could never prompt for consented preparation here.
+        parameter_preview_state["loading"] = True
+        _update_parameter_preview_button()
+        try:
+            from engine.gui.rvc_validation import confirm_rvc_selection
+
+            diagnostic_emit("RVC preview preflight", f"id={trace_id}; starting")
+            ready = confirm_rvc_selection(
+                {"rvc_enable": True, "rvc_model": request["model_name"]},
+                win,
+                models_dir=rvc_catalog.RVC_MODELS_DIR,
+                trace_id=trace_id,
+            )
+            diagnostic_emit("RVC preview preflight", f"id={trace_id}; ready={ready}")
+        except Exception as error:
+            diagnostic_emit("RVC preview preflight failed", f"id={trace_id}", error=error)
+            _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
+            return
+        finally:
+            parameter_preview_state["loading"] = False
+            _update_parameter_preview_button()
+        if not ready:
+            return
+        try:
+            if not win.winfo_exists():
+                diagnostic_emit(
+                    "RVC preview ignored", f"id={trace_id}; reason=window-closed-during-preflight"
+                )
+                return
+            current, reason = _build_parameter_preview_request()
+            if current is None or current["fingerprint"] != request["fingerprint"]:
+                diagnostic_emit(
+                    "RVC preview ignored",
+                    f"id={trace_id}; reason=selection-changed-during-preflight; missing={reason!r}",
+                )
+                _safe_call(set_status, t("status_rvc_parameter_preview_stale"))
+                return
+            _start_parameter_preview_render(request, trace_id)
+        except Exception as error:
+            diagnostic_emit("RVC preview start failed", f"id={trace_id}", error=error)
+            _safe_call(set_status, t("status_rvc_parameter_preview_failed", error))
 
     def _on_parameter_preview_setting_changed(*_args):
         if parameter_preview_state["playing"]:
@@ -1073,12 +1325,29 @@ def open_quality_settings(preset_name):
                 fg=Colors.TEXT_MAIN if enabled else Colors.TEXT_DIM,
                 troughcolor=Colors.BG_INPUT if enabled else Colors.BG_DARK,
             )
+            for scale in (protect_scale, rms_scale, radius_scale):
+                scale.config(
+                    state=state,
+                    fg=Colors.TEXT_MAIN if enabled else Colors.TEXT_DIM,
+                    troughcolor=Colors.BG_INPUT if enabled else Colors.BG_DARK,
+                )
             dim = Colors.TEXT_MAIN if enabled else Colors.TEXT_DIM
-            for w in (lbl_model_title, lbl_index_title, lbl_pitch_title, lbl_f0_title):
+            for w in (
+                lbl_model_title,
+                lbl_index_title,
+                lbl_pitch_title,
+                lbl_f0_title,
+                advanced_label,
+                protect_title,
+                rms_title,
+                radius_title,
+            ):
                 w.config(fg=dim)
             accent_or_dim = Colors.ACCENT if enabled else Colors.TEXT_DIM
             lbl_index_val.config(fg=accent_or_dim)
             lbl_pitch_val.config(fg=accent_or_dim)
+            for w in (protect_value, rms_value, radius_value):
+                w.config(fg=accent_or_dim)
             if enabled:
                 rvc_controls.pack(fill="x")
             else:
@@ -1093,6 +1362,9 @@ def open_quality_settings(preset_name):
         "rvc_index_rate",
         "rvc_pitch_shift",
         "rvc_f0_method",
+        "rvc_protect",
+        "rvc_rms_mix_rate",
+        "rvc_filter_radius",
     ):
         params[preview_key].trace_add(
             "write",
@@ -1246,6 +1518,19 @@ def open_quality_settings(preset_name):
     qc_cb.pack(anchor="w", pady=(8, 0))
     ToolTip(qc_cb, t("tip_qc"))
 
+    declick_cb = ctk.CTkCheckBox(
+        out_body,
+        text=t("audio_declick_option"),
+        variable=params["declick_joins"],
+        fg_color=Colors.BG_ACTIVE,
+        hover_color=Colors.BG_HOVER,
+        border_color=Colors.BORDER,
+        text_color=Colors.TEXT_MAIN,
+        font=("Segoe UI", scaled_font_size(10)),
+    )
+    declick_cb.pack(anchor="w", pady=(8, 0))
+    ToolTip(declick_cb, t("audio_declick_tip"))
+
     # ══════════════════════════════════════════
     #  D. XTTS (параметры генерации модели)
     # ══════════════════════════════════════════
@@ -1313,6 +1598,7 @@ def open_quality_settings(preset_name):
         params["prosody_intensity"].set(d[7])
         params["de_esser_intensity"].set(d[8])
         params["export_format"].set("wav")
+        params["declick_joins"].set(False)
 
         rvc_defaults = {
             "Высокое качество": (False, "Не выбрана", 0.75, 0, "rmvpe"),
@@ -1326,6 +1612,9 @@ def open_quality_settings(preset_name):
         params["rvc_index_rate"].set(rd[2])
         params["rvc_pitch_shift"].set(rd[3])
         params["rvc_f0_method"].set(rd[4])
+        params["rvc_protect"].set(0.33)
+        params["rvc_rms_mix_rate"].set(0.25)
+        params["rvc_filter_radius"].set(3)
 
     def _force_scroll_update():
         try:

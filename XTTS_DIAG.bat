@@ -27,7 +27,7 @@ cd /d "%BASE%"
 :: Из xtts_env подхватываются только тяжёлые библиотеки через PYTHONPATH.
 :: ==========================================
 set "SITE_PACKAGES=%BASE%python\xtts_env\Lib\site-packages"
-if not exist "%SITE_PACKAGES%" mkdir "%SITE_PACKAGES%" 2>nul
+:: Не создавайте site-packages здесь: его отсутствие может означать незавершённую транзакцию.
 set "PYTHONPATH=%SITE_PACKAGES%"
 
 echo ==================================================
@@ -359,23 +359,13 @@ goto MAIN
 echo.
 echo ===== REPAIR MODE =====
 echo Окружение: %PY%
-echo Зависимости ставятся в xtts_env (через PYTHONPATH = %PYTHONPATH%)
+echo Каталог окружения: %SITE_PACKAGES%
 echo.
-set /p CONFIRM=Установить/обновить зависимости? (y/n): 
-if /I not "%CONFIRM%"=="y" goto MAIN
+echo Старая команда pip в этом батнике отключена: она могла повредить окружение
+echo или заменить рабочую CUDA-сборку без подтверждения.
+echo Запустите приложение и используйте Настройки - Ускорение и восстановление.
+echo При ошибке восстановления не удаляйте журнал и резервные копии вручную.
 echo.
-echo [pip upgrade...]
-"%PY%" -m pip install --upgrade pip --target "%BASE%python\xtts_env\Lib\site-packages"
-echo.
-echo [core deps...]
-"%PY%" -m pip install -r "%BASE%requirements.txt" --target "%BASE%python\xtts_env\Lib\site-packages"
-echo.
-echo [torch (CPU, если нет GPU)...]
-"%PY%" -c "import torch" >nul 2>&1 || (
-    "%PY%" -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu --target "%BASE%python\xtts_env\Lib\site-packages"
-)
-echo.
-echo Готово. Перезапустите батник для проверки.
 pause
 goto MAIN
 

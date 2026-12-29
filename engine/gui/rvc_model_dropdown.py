@@ -19,6 +19,8 @@ engine/gui/rvc_model_dropdown.py — выпадающий список выбо�
 
 PATCH 2026-07-14: плавный скролл списка через AnimationManager.
 """
+
+from engine.diagnostics import emit as diagnostic_emit
 import os
 import threading
 import time
@@ -1481,6 +1483,9 @@ class RVCModelDropdown:
                 except Exception as error:
                     self.on_status(f"❌ Не удалось подтвердить RVC-модель: {error}")
                     return
+            diagnostic_emit(
+                "RVC selected", f"model={name!r}; catalog_dir={rvc_catalog.RVC_MODELS_DIR!r}"
+            )
             self.variable.set(name)
             self._activate_row(key)
 
@@ -1857,6 +1862,10 @@ class RVCModelDropdown:
         self._cancel_flag = None
         self.on_hide_cancel()
         self.on_progress(0)
+        diagnostic_emit(
+            "RVC download result",
+            f"ok={ok}; name={entry.get('name')!r}; catalog_dir={rvc_catalog.RVC_MODELS_DIR!r}",
+        )
         if ok:
             local_name = os.path.splitext(os.path.basename(rvc_catalog.local_model_path(entry)))[0]
             try:
@@ -1864,6 +1873,7 @@ class RVCModelDropdown:
                     raise RuntimeError("отсутствует явное подтверждение доверия")
                 rvc_catalog.trust_local_model(local_name, source="explicit-download-confirmation")
             except Exception as error:
+                diagnostic_emit("RVC trust failed", f"model={local_name!r}", error=error)
                 self.on_status(f"❌ Модель скачана, но не активирована: {error}")
                 self._render_rows(ensure_active=True)
                 return

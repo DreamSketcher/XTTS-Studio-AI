@@ -17,33 +17,16 @@ SITE_PACKAGES = os.path.join(PROJECT_ROOT, "python", "xtts_env", "Lib", "site-pa
 
 
 def _ensure_cpuinfo() -> bool:
-    """py-cpuinfo — чистый python-пакет, компиляция не нужна, ставится за секунды."""
+    """Detection must never install packages or permanently modify sys.path."""
     sys.path.insert(0, SITE_PACKAGES)
     try:
         import cpuinfo  # noqa: F401
 
         return True
     except ImportError:
-        try:
-            subprocess.run(
-                [
-                    PYTHON_EXE,
-                    "-m",
-                    "pip",
-                    "install",
-                    "py-cpuinfo",
-                    "--no-cache-dir",
-                    "--target",
-                    SITE_PACKAGES,
-                ],
-                check=True,
-                capture_output=True,
-                timeout=60,
-                text=True,
-            )
-            return True
-        except Exception:
-            return False
+        return False
+    finally:
+        sys.path.pop(0)
 
 
 def detect_cpu() -> dict:
@@ -185,6 +168,50 @@ def detect_gpu() -> dict:
             except Exception:
                 pass
 
+            # Structured query handles data-center GPU names and multi-GPU systems.
+            # The CUDA Version in nvidia-smi is driver capability, not toolkit/runtime.
+            try:
+                query = subprocess.run(
+                    [
+                        "nvidia-smi",
+                        "--query-gpu=name,memory.total,driver_version,compute_cap",
+                        "--format=csv,noheader,nounits",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                devices = []
+                if query.returncode == 0:
+                    import csv
+
+                    for row in csv.reader(query.stdout.splitlines()):
+                        if len(row) != 4:
+                            continue
+                        name, memory, driver, cap = [x.strip() for x in row]
+                        try:
+                            capability = tuple(int(x) for x in cap.split("."))
+                            if len(capability) != 2:
+                                capability = None
+                        except ValueError:
+                            capability = None
+                        try:
+                            vram = round(float(memory) / 1024, 2)
+                        except ValueError:
+                            vram = None
+                        devices.append(
+                            {
+                                "name": name,
+                                "vram_gb": vram,
+                                "driver_version": driver,
+                                "compute_capability": capability,
+                            }
+                        )
+                if devices:
+                    result.update(devices[0])
+                    result["devices"] = devices
+            except Exception:
+                pass
             return result
     except FileNotFoundError:
         pass
@@ -207,8 +234,18 @@ def detect_gpu() -> dict:
         )
         if proc.returncode == 0 and proc.stdout:
             names = [n.strip() for n in proc.stdout.splitlines() if n.strip()]
+            names.sort(
+                key=lambda name: (
+                    0
+                    if "nvidia" in name.lower()
+                    else 1 if ("amd" in name.lower() or "radeon" in name.lower()) else 2
+                )
+            )
             for name in names:
                 low = name.lower()
+                if "nvidia" in low:
+                    result.update(vendor="nvidia", name=name)
+                    return result
                 if "amd" in low or "radeon" in low:
                     result["vendor"] = "amd"
                     result["name"] = name

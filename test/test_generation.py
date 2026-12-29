@@ -325,6 +325,26 @@ class TestGenerateAndCancel:
         confirm.assert_called_once_with(parent=gen.root, source="generation-dialog")
         mock_gen_deps["task_manager"].add_task.assert_called_once()
 
+    def test_missing_rvc_blocks_before_queue_and_text_lock(
+        self, mock_gen_deps, monkeypatch, tmp_path
+    ):
+        from engine.gui import rvc_validation
+
+        ref_file = tmp_path / "ref.wav"
+        ref_file.write_text("fake")
+        mock_gen_deps["ref_var"].get.return_value = str(ref_file)
+        gen.quality_params["Высокое качество"].update(
+            rvc_enable=MockVar(True), rvc_model=MockVar("missing")
+        )
+        monkeypatch.setattr(rvc_validation, "BASE_DIR", str(tmp_path))
+        showerror = MagicMock()
+        monkeypatch.setattr(rvc_validation.messagebox, "showerror", showerror)
+        gen.generate()
+        assert "missing.pth" in showerror.call_args.args[1]
+        mock_gen_deps["task_manager"].add_task.assert_not_called()
+        gen.lock_textbox.assert_not_called()
+        gen.confirm_coqui_tos.assert_not_called()
+
     def test_generate_empty_text(self, mock_gen_deps, monkeypatch):
         mock_gen_deps["text_box"].get.return_value = "   "
         monkeypatch.setattr(gen, "normalize_text", lambda x: "")

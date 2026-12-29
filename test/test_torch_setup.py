@@ -37,7 +37,7 @@ class TestPickTorchVariant:
         monkeypatch.setattr(ts, "get_broken_torch_variants", lambda: set())
         gpu_info = {"vendor": "nvidia", "cuda_version": "12.8"}
         variant, url = ts._pick_torch_variant(gpu_info)
-        assert variant == "cu128"
+        assert variant == "cu121"
 
     def test_pref_gpu_broken(self, monkeypatch):
         monkeypatch.setattr(
@@ -45,20 +45,16 @@ class TestPickTorchVariant:
         )
         monkeypatch.setattr(ts, "get_broken_torch_variants", lambda: {"cu128"})
         gpu_info = {"vendor": "nvidia", "cuda_version": "12.8"}
-        # если cu128 сломан, но pref gpu, код всё равно вернёт cu128? В _pick_torch_variant проверяет broken только для pref gpu?
-        # Давайте проверим логику: if pref=="gpu" and "cu128" not in broken -> cu128 else?
-        # В коде: if pref=="gpu" and "cu128" not in broken: return cu128
-        # Если broken содержит cu128, то падает в общий путь ниже, который тоже проверяет broken
+        # A stale transient failure must not permanently disable GPU installs.
         variant, url = ts._pick_torch_variant(gpu_info)
-        # так как broken содержит cu128, должен вернуть cpu
-        assert variant == "cpu"
+        assert variant == "cu121"
 
     def test_nvidia_cuda_ok(self, monkeypatch):
         monkeypatch.setattr("engine.settings_store.load_settings", lambda: {})
         monkeypatch.setattr(ts, "get_broken_torch_variants", lambda: set())
         gpu_info = {"vendor": "nvidia", "cuda_version": "12.8"}
         variant, url = ts._pick_torch_variant(gpu_info)
-        assert variant == "cu128"
+        assert variant == "cu121"
 
     def test_nvidia_old_cuda(self, monkeypatch):
         monkeypatch.setattr("engine.settings_store.load_settings", lambda: {})
@@ -133,7 +129,9 @@ class TestBuildCmd:
 
 class TestTorchStatus:
     def test_status_installed(self, monkeypatch):
-        script_output = "OK=/fake/torch/__init__.py\nVERSION=2.11.0+cpu\nCUDA_AVAILABLE=False\n"
+        script_output = (
+            'TORCH_STATUS={"installed": true, "version": "2.2.2+cpu", "cuda_available": false}\n'
+        )
 
         def fake_run(*a, **kw):
             return MagicMock(returncode=0, stdout=script_output, stderr="")
@@ -142,7 +140,7 @@ class TestTorchStatus:
 
         status = ts.torch_status()
         assert status["installed"] is True
-        assert status["version"] == "2.11.0+cpu"
+        assert status["version"] == "2.2.2+cpu"
         assert status["cuda_available"] is False
 
     def test_status_not_installed(self, monkeypatch):

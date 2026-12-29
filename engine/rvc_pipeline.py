@@ -1,13 +1,20 @@
 import contextlib
 import hashlib
+import importlib.util
 import json
 import logging
+import math
+import queue
 import os
 import subprocess
 import sys
 import time
+import threading
+import tempfile
+import uuid
 from typing import Optional, Dict, Any
 
+from engine.diagnostics import emit as diagnostic_emit, enabled as diagnostics_enabled
 
 # rvc-python/fairseq печатают много служебных INFO и print() прямо в консоль.
 # Глушим их только внутри вызова RVC; собственные краткие строки [RVC] выводим
@@ -208,6 +215,88 @@ class RVCPipelineError(Exception):
     pass
 
 
+class RVCSelectionError(RVCPipelineError):
+    """Invalid or missing RVC selection, before any synthesis has started."""
+
+    def __init__(self, reason: str, model_path: str = ""):
+        self.reason = reason
+        self.model_path = model_path
+        if reason == "missing":
+            message = (
+                f"RVC-модель не найдена: {model_path}. "
+                "Выберите установленную модель в настройках качества или отключите RVC."
+            )
+        else:
+            message = (
+                "RVC включён, но модель не выбрана или имя модели некорректно. "
+                "Выберите установленную модель в настройках качества или отключите RVC."
+            )
+        super().__init__(message)
+
+
+def validate_rvc_selection(params, models_dir: str) -> None:
+    """Cheap preflight only: the inference path still checks trust and file content.
+
+    Do not implicitly turn off RVC: that would silently change the output voice.
+    """
+    params = params or {}
+    name = str(params.get("rvc_model") or "").strip()
+    if diagnostics_enabled():
+        diagnostic_emit(
+            "RVC preflight",
+            f"enabled={bool(params.get('rvc_enable', False))}; model={name!r}; "
+            f"models_dir={os.path.abspath(models_dir)!r}; cwd={os.getcwd()!r}; "
+            f"pipeline={os.path.abspath(__file__)!r}; trace_version=1; "
+            f"dir_exists={os.path.isdir(models_dir)}",
+        )
+    if not params.get("rvc_enable", False):
+        return
+    if not name or name == "Не выбрана":
+        raise RVCSelectionError("selection")
+    try:
+        model_path, _ = _safe_model_paths(models_dir, name)
+    except RVCPipelineError as exc:
+        raise RVCSelectionError("selection") from exc
+    exists = os.path.isfile(model_path)
+    diagnostic_emit(
+        "RVC model lookup",
+        f"path={model_path!r}; file_exists={exists}; trust_record={os.path.isfile(model_path + '.trust.json')}",
+    )
+    if not exists:
+        raise RVCSelectionError("missing", model_path)
+
+
+class RVCDependencyError(RVCPipelineError):
+    """Optional RVC runtime is not available to the running interpreter."""
+
+
+def validate_rvc_runtime(params) -> None:
+    """Cheap module-presence check; actual inference still verifies all imports."""
+    if not (params or {}).get("rvc_enable", False):
+        return
+    from engine import rvc_environment
+
+    if rvc_environment.mode() == "isolated" and not rvc_environment.is_worker():
+        target = rvc_environment.RVC_SITE / "rvc_python" / "infer.py"
+        if not target.is_file():
+            raise RVCDependencyError(
+                "Отдельное окружение RVC не установлено. Выберите установку в настройках окружения."
+            )
+        return
+    try:
+        spec = importlib.util.find_spec("rvc_python")
+    except (ImportError, ValueError, AttributeError) as exc:
+        raise RVCDependencyError(
+            "Не удалось проверить библиотеку rvc-python. Откройте настройки окружения и восстановите RVC."
+        ) from exc
+    diagnostic_emit("RVC runtime lookup", f"python={sys.executable!r}; found={spec is not None}")
+    if spec is None:
+        raise RVCDependencyError(
+            "Библиотека rvc-python не установлена в окружении приложения. "
+            "Установите RVC или отключите RVC-постобработку в настройках качества."
+        )
+
+
 class RVCNotAvailableError(Exception):
     """TASK-006: RVC-окружение недоступно (нет CLI-скрипта / нет bundled Python).
 
@@ -217,6 +306,180 @@ class RVCNotAvailableError(Exception):
     """
 
     pass
+
+
+_RVC_CONSTRUCTION_LOCK = threading.Lock()
+
+
+def _honor_cpu_device(engine, device):
+    """rvc-python 0.1.5 auto-selects CUDA/MPS even when CPU was requested.
+
+    Config is an upstream singleton: copy it before changing the current engine
+    so a CPU request does not mutate another engine's configuration.
+    """
+    if not str(device).lower().startswith("cpu"):
+        return
+    config = getattr(engine, "config", None)
+    vc = getattr(engine, "vc", None)
+    if config is None or vc is None:
+        return
+    import copy
+
+    config = copy.copy(config)
+    config.device = "cpu"
+    config.instead = "cpu"
+    config.is_half = False
+    config.use_jit = False
+    config.x_pad, config.x_query, config.x_center, config.x_max = 1, 6, 38, 41
+    engine.config = vc.config = config
+    engine.device = "cpu"
+
+
+def _create_verified_rvc_engine(infer_module, device, *, asset_progress=None):
+    """Override the upstream implicit downloader only during construction.
+
+    rvc-python 0.1.5 calls the module-level hook with its package directory.
+    Missing or changed bytes fail closed; inference never starts a network fetch.
+    """
+    from engine import rvc_assets
+
+    from engine import rvc_environment
+
+    directory = rvc_assets.package_dir().resolve()
+    package = directory
+    if rvc_environment.is_worker():
+        package = (rvc_environment.RVC_SITE / "rvc_python").resolve()
+        if os.path.realpath(infer_module.__file__) != str(package / "infer.py"):
+            raise RuntimeError("RVC загружен вне отдельного окружения")
+    if not hasattr(infer_module, "download_rvc_models"):
+        raise RuntimeError("Несовместимая версия rvc-python: отсутствует проверяемый загрузчик")
+    with _RVC_CONSTRUCTION_LOCK:
+        original = infer_module.download_rvc_models
+
+        def verify_only(requested):
+            if os.path.realpath(requested) != str(package):
+                raise RuntimeError("Каталог вспомогательных файлов RVC неожиданно изменился")
+            if asset_progress is None:
+                rvc_assets.require_assets(directory)
+            else:
+                rvc_assets.require_assets(directory, progress_cb=asset_progress)
+
+        infer_module.download_rvc_models = verify_only
+        try:
+            engine = infer_module.RVCInference(device=device)
+            _honor_cpu_device(engine, device)
+            if rvc_environment.is_worker():
+                engine.lib_dir = str(directory)
+                engine.vc.lib_dir = str(directory)
+            return engine
+        finally:
+            infer_module.download_rvc_models = original
+
+
+def _rvc_effective_device(engine):
+    """Report the device actually selected by the upstream RVC config."""
+    return getattr(getattr(engine, "config", None), "device", None)
+
+
+def _infer_file_with_upstream_errors(engine, input_path, output_path):
+    """Unmask rvc-python's swallowed vc_single errors before scipy sees a tuple."""
+    vc = getattr(engine, "vc", None)
+    original = getattr(vc, "vc_single", None)
+    if not callable(original):
+        return engine.infer_file(input_path, output_path)
+
+    def checked(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if isinstance(result, tuple) and result and isinstance(result[0], str):
+            raise RVCPipelineError("Ошибка RVC при преобразовании:\n" + result[0][-8000:])
+        return result
+
+    vc.vc_single = checked
+    try:
+        return engine.infer_file(input_path, output_path)
+    finally:
+        vc.vc_single = original
+
+
+def _run_traced_rvc_worker(cmd, *, env, cwd, trace_id, timeout=1800, heartbeat_interval=15):
+    """Forward only opt-in diagnostic lines while draining both child pipes.
+
+    Bounded tails retain error details without allowing verbose libraries to
+    consume unlimited memory; timeout terminates the worker before returning.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    events = queue.Queue()
+
+    def reader(name, stream):
+        try:
+            for line in stream:
+                events.put((name, line))
+        finally:
+            stream.close()
+            events.put((name, None))
+
+    for name, stream in (("stdout", proc.stdout), ("stderr", proc.stderr)):
+        threading.Thread(target=reader, args=(name, stream), daemon=True).start()
+    tails = {"stdout": "", "stderr": ""}
+    finished = set()
+    started = time.monotonic()
+    deadline = started + timeout
+    next_heartbeat = started + heartbeat_interval
+    diagnostic_emit("RVC worker started", f"id={trace_id}; pid={proc.pid}; timeout={timeout}s")
+    try:
+        while len(finished) < 2:
+            now = time.monotonic()
+            if now >= next_heartbeat:
+                diagnostic_emit(
+                    "RVC worker waiting",
+                    f"id={trace_id}; pid={proc.pid}; elapsed={now - started:.1f}s; running={proc.poll() is None}",
+                )
+                next_heartbeat = now + heartbeat_interval
+            remaining = deadline - now
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            try:
+                name, line = events.get(timeout=min(0.2, remaining))
+            except queue.Empty:
+                continue
+            if line is None:
+                finished.add(name)
+                continue
+            tails[name] = (tails[name] + line)[-32000:]
+            if name == "stdout" and line.startswith("[Диагностика "):
+                diagnostic_emit("RVC worker progress", f"id={trace_id}; {line.rstrip()[:4000]}")
+        proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, tails["stdout"], tails["stderr"])
+
+
+def validate_rvc_advanced(protect=0.33, rms_mix_rate=0.25, filter_radius=3):
+    """Validate RVC knobs consistently in the UI process and worker."""
+    try:
+        protect, rms_mix_rate, radius = float(protect), float(rms_mix_rate), float(filter_radius)
+    except (TypeError, ValueError) as exc:
+        raise RVCPipelineError("Некорректные дополнительные параметры RVC") from exc
+    if not (math.isfinite(protect) and 0 <= protect <= 0.5):
+        raise RVCPipelineError("RVC protect должен быть от 0 до 0.5")
+    if not (math.isfinite(rms_mix_rate) and 0 <= rms_mix_rate <= 1):
+        raise RVCPipelineError("RVC rms_mix_rate должен быть от 0 до 1")
+    if not (math.isfinite(radius) and radius.is_integer() and 0 <= radius <= 7):
+        raise RVCPipelineError("RVC filter_radius должен быть целым числом от 0 до 7")
+    return protect, rms_mix_rate, int(radius)
 
 
 class RVCPostProcessor:
@@ -256,6 +519,75 @@ class RVCPostProcessor:
         index_rate: float = 0.75,
         pitch_shift: int = 0,
         f0_method: str = "rmvpe",
+        *,
+        trace_id: str = "",
+        protect: float = 0.33,
+        rms_mix_rate: float = 0.25,
+        filter_radius: int = 3,
+    ) -> str:
+        from engine import rvc_environment
+
+        trace_id = trace_id or uuid.uuid4().hex[:12]
+        started = time.monotonic()
+        tracing = diagnostics_enabled()
+        if tracing:
+            diagnostic_emit(
+                "RVC start",
+                f"id={trace_id}; mode={rvc_environment.mode()}; worker={rvc_environment.is_worker()}; "
+                f"python={sys.executable!r}; version={sys.version.split()[0]}; "
+                f"models_dir={self.models_dir!r}; input={os.path.abspath(input_path)!r}; "
+                f"input_exists={os.path.isfile(input_path)}; output={os.path.abspath(output_path)!r}; "
+                f"model={model_name!r}; device={self.device!r}; f0={f0_method!r}; "
+                f"pitch={pitch_shift}; index_rate={index_rate}",
+            )
+        try:
+            protect, rms_mix_rate, filter_radius = validate_rvc_advanced(
+                protect, rms_mix_rate, filter_radius
+            )
+            diagnostic_emit(
+                "RVC advanced parameters",
+                f"id={trace_id}; protect={protect}; rms_mix_rate={rms_mix_rate}; filter_radius={filter_radius}",
+            )
+            result = self._run_inference_via_lib(
+                input_path,
+                output_path,
+                model_name,
+                index_rate,
+                pitch_shift,
+                f0_method,
+                trace_id=trace_id,
+                tracing=tracing,
+                protect=protect,
+                rms_mix_rate=rms_mix_rate,
+                filter_radius=filter_radius,
+            )
+        except Exception as error:
+            diagnostic_emit(
+                "RVC failed",
+                f"id={trace_id}; elapsed={time.monotonic() - started:.2f}s",
+                error=error,
+            )
+            raise
+        diagnostic_emit(
+            "RVC complete",
+            f"id={trace_id}; elapsed={time.monotonic() - started:.2f}s; output_exists={os.path.isfile(output_path)}",
+        )
+        return result
+
+    def _run_inference_via_lib(
+        self,
+        input_path,
+        output_path,
+        model_name,
+        index_rate,
+        pitch_shift,
+        f0_method,
+        *,
+        trace_id,
+        tracing,
+        protect,
+        rms_mix_rate,
+        filter_radius,
     ) -> str:
         """
         Runs RVC voice conversion using rvc-python while keeping the console clean.
@@ -264,6 +596,11 @@ class RVCPostProcessor:
         успешное завершение и одна понятная ошибка на уровне вызывающего кода.
         """
         model_path, index_path = _safe_model_paths(self.models_dir, model_name)
+        diagnostic_emit(
+            "RVC inference lookup",
+            f"id={trace_id}; model={model_name!r}; path={model_path!r}; file_exists={os.path.isfile(model_path)}; "
+            f"index_exists={os.path.isfile(index_path)}; device={self.device!r}",
+        )
 
         if not os.path.exists(model_path):
             raise RVCPipelineError(f"модель не найдена: {model_path}")
@@ -276,36 +613,165 @@ class RVCPostProcessor:
             f"[RVC] Модель: {model_name} | устройство: {device_label} | "
             f"index: {float(index_rate):.2f} | pitch: {int(pitch_shift):+d} | f0: {method}"
         )
+        diagnostic_emit("RVC checkpoint", f"id={trace_id}; checking model trust and file")
         require_rvc_checkpoint_trusted(model_path)
         _validate_rvc_checkpoint(model_path)
+        diagnostic_emit(
+            "RVC checkpoint",
+            f"id={trace_id}; trusted=True; model_size={os.path.getsize(model_path)}; index_exists={bool(actual_index_path)}",
+        )
 
         try:
+            from engine import rvc_environment
+
+            if rvc_environment.mode() == "isolated" and not rvc_environment.is_worker():
+                output_abs = os.path.abspath(output_path)
+                fd, temporary = tempfile.mkstemp(
+                    prefix=".rvc-convert-", suffix=".wav", dir=os.path.dirname(output_abs)
+                )
+                os.close(fd)
+                os.unlink(temporary)
+                try:
+                    cmd = rvc_environment.worker_command() + [
+                        "--models-dir",
+                        os.path.abspath(self.models_dir),
+                        "--model",
+                        model_name,
+                        "--input",
+                        os.path.abspath(input_path),
+                        "--output",
+                        temporary,
+                        "--device",
+                        self.device,
+                        "--pitch",
+                        str(int(pitch_shift)),
+                        "--method",
+                        method,
+                        "--index-rate",
+                        str(float(index_rate)),
+                        "--protect",
+                        str(protect),
+                        "--rms-mix-rate",
+                        str(rms_mix_rate),
+                        "--filter-radius",
+                        str(filter_radius),
+                    ]
+                    env = rvc_environment.worker_env()
+                    if tracing:
+                        cmd += ["--trace-id", trace_id]
+                        diagnostic_emit(
+                            "RVC worker launching",
+                            f"id={trace_id}; executable={cmd[0]!r}; site={str(rvc_environment.RVC_SITE)!r}; assets={str(rvc_environment.RVC_ASSETS)!r}",
+                        )
+                        result = _run_traced_rvc_worker(
+                            cmd, cwd=rvc_environment.BASE_DIR, env=env, trace_id=trace_id
+                        )
+                        diagnostic_emit(
+                            "RVC worker exit",
+                            f"id={trace_id}; code={result.returncode}; stdout_tail={result.stdout[-8000:]!r}; stderr_tail={result.stderr[-12000:]!r}",
+                        )
+                    else:
+                        result = subprocess.run(
+                            cmd,
+                            cwd=rvc_environment.BASE_DIR,
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=1800,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                    if result.returncode:
+                        raise RVCPipelineError(
+                            "Отдельный RVC завершился с ошибкой: "
+                            + _compact_cli_error(result.stdout, result.stderr)
+                        )
+                    if not os.path.isfile(temporary) or os.path.getsize(temporary) == 0:
+                        raise RVCPipelineError("Отдельный RVC не создал выходной WAV")
+                    os.replace(temporary, output_abs)
+                finally:
+                    if os.path.exists(temporary):
+                        os.remove(temporary)
+                print(f"[RVC] Конвертация завершена: {os.path.basename(output_path)}")
+                return output_path
             # Импорт ленивый и тоже находится в quiet-контексте: именно здесь
             # fairseq/rvc-python обычно печатают tensorboardX, CPU и is_half.
+            diagnostic_emit("RVC import", f"id={trace_id}; starting")
             with _quiet_rvc_console():
                 try:
-                    from rvc_python.infer import RVCInference
+                    from rvc_python import infer as rvc_infer
                 except ImportError as e:
                     raise RVCPipelineError(
-                        "библиотека rvc-python не установлена или недоступна"
+                        f"библиотека rvc-python или её зависимость недоступна: {e}. "
+                        "Восстановите RVC в настройках окружения."
                     ) from e
+            diagnostic_emit(
+                "RVC import", f"id={trace_id}; module={getattr(rvc_infer, '__file__', None)!r}; ok"
+            )
+            if tracing:
+                for name in (
+                    "numpy",
+                    "torch",
+                    "torchaudio",
+                    "fairseq",
+                    "librosa",
+                    "soundfile",
+                    "scipy",
+                ):
+                    module = sys.modules.get(name)
+                    if module is not None:
+                        diagnostic_emit(
+                            "RVC dependency",
+                            f"id={trace_id}; name={name}; version={getattr(module, '__version__', None)!r}; file={getattr(module, '__file__', None)!r}",
+                        )
+                torch = sys.modules.get("torch")
+                if torch is not None:
+                    diagnostic_emit(
+                        "RVC torch build",
+                        f"id={trace_id}; cuda_build={getattr(getattr(torch, 'version', None), 'cuda', None)!r}; requested_device={self.device!r}",
+                    )
+            diagnostic_emit(
+                "RVC assets", f"id={trace_id}; checking pinned auxiliary weights and initializing"
+            )
+            trace_stream = sys.stdout
 
-                rvc_engine = RVCInference(device=self.device)
+            def asset_progress(event):
+                diagnostic_emit(
+                    "RVC asset verification", f"id={trace_id}; {event}", stream=trace_stream
+                )
+
+            with _quiet_rvc_console():
+                if tracing:
+                    rvc_engine = _create_verified_rvc_engine(
+                        rvc_infer, self.device, asset_progress=asset_progress
+                    )
+                else:
+                    rvc_engine = _create_verified_rvc_engine(rvc_infer, self.device)
+            diagnostic_emit(
+                "RVC effective device",
+                f"id={trace_id}; requested={self.device!r}; "
+                f"effective_device={_rvc_effective_device(rvc_engine)!r}",
+            )
+            diagnostic_emit("RVC assets", f"id={trace_id}; verified; loading model")
+            with _quiet_rvc_console():
                 rvc_engine.load_model(
                     model_path,
                     version="v2",
                     index_path=actual_index_path,
                 )
+            diagnostic_emit("RVC model", f"id={trace_id}; loaded; converting audio")
+            with _quiet_rvc_console():
                 rvc_engine.set_params(
                     f0up_key=int(pitch_shift),
                     f0method=method,
                     index_rate=float(index_rate),
-                    filter_radius=3,
+                    filter_radius=filter_radius,
                     resample_sr=0,
-                    rms_mix_rate=0.25,
-                    protect=0.33,
+                    rms_mix_rate=rms_mix_rate,
+                    protect=protect,
                 )
-                rvc_engine.infer_file(input_path, output_path)
+                _infer_file_with_upstream_errors(rvc_engine, input_path, output_path)
 
             if not os.path.isfile(output_path):
                 raise RVCPipelineError("конвертация завершилась без выходного WAV-файла")
@@ -337,6 +803,11 @@ class RVCPostProcessor:
         Ideal for standalone executable environments or pre-built RVC packages.
         """
         model_path, index_path = _safe_model_paths(self.models_dir, model_name)
+        diagnostic_emit(
+            "RVC inference lookup",
+            f"model={model_name!r}; path={model_path!r}; file_exists={os.path.isfile(model_path)}; "
+            f"index_exists={os.path.isfile(index_path)}; device={self.device!r}",
+        )
 
         if not os.path.exists(model_path):
             raise RVCPipelineError(f"модель не найдена: {model_path}")

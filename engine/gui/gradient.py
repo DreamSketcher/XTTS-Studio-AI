@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """engine/gui/gradient.py — градиентный фон главного окна
 (перенесено из gui.py: PIL-блок и class GradientBackground)."""
-import os
 import tkinter as tk
 
 from engine.gui.configure_coalescer import ConfigureCoalescer
@@ -12,23 +11,9 @@ try:
 
     PIL_AVAILABLE = True
 except ImportError:
+    # Optional visual effect: imports must not install or mutate packages.
     PIL_AVAILABLE = False
-    try:
-        import subprocess, sys
-
-        target_py = r"C:\XTTS Studio\python\xtts_env\Scripts\python.exe"
-        py_exe = target_py if os.path.isfile(target_py) else sys.executable
-        subprocess.check_call(
-            [py_exe, "-m", "pip", "install", "Pillow"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        from PIL import Image, ImageTk, ImageDraw
-
-        PIL_AVAILABLE = True
-    except Exception:
-        PIL_AVAILABLE = False
-        Image = ImageTk = ImageDraw = None
+    Image = ImageTk = ImageDraw = None
 
 
 class GradientBackground:

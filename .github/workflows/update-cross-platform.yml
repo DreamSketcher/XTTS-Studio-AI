@@ -1,0 +1,29 @@
+name: Update safety on Windows and POSIX
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'engine/updater.py'
+      - 'engine/update_signing.py'
+      - 'test/test_updater*.py'
+      - 'test/test_posix_update_safety.py'
+      - '.github/workflows/update-cross-platform.yml'
+  workflow_dispatch:
+jobs:
+  update-safety:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pytest cryptography
+      - run: python -m pytest -q test/test_updater.py test/test_updater_cancel_and_removed_files.py test/test_posix_update_safety.py
+        env:
+          PYTHONPATH: .
+          PYTHONUTF8: '1'

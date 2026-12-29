@@ -100,6 +100,7 @@ _TOKEN_RE = re.compile(
     r"(?P<en>[A-Za-z][A-Za-z0-9\-]*)"
     r"|(?P<ru>[А-Яа-яЁё]+)"
     r"|(?P<num>\d+)"
+    r"|(?P<other>\w+)"  # Preserve accented/non-Latin letters instead of dropping them.
     r"|(?P<punct>[^\w\s])"
     r"|(?P<space>\s+)",
     re.UNICODE,

@@ -65,3 +65,25 @@ def test_pre_attach_buffer_is_delivered():
     redirect.attach(widget)
     widget.run_next()
     assert widget.inserts == [("before attach\n", "info")]
+
+
+def test_copy_all_console_copies_the_full_text(monkeypatch):
+    from engine.gui import console
+
+    class Root:
+        def clipboard_clear(self):
+            self.value = ""
+
+        def clipboard_append(self, value):
+            self.value += value
+
+    class Text:
+        def get(self, start, end):
+            assert (start, end) == ("1.0", "end-1c")
+            return "first line\nsecond line"
+
+    root = Root()
+    monkeypatch.setattr(console, "root", root)
+    monkeypatch.setattr(console, "console_text", Text())
+    console.copy_all_console()
+    assert root.value == "first line\nsecond line"

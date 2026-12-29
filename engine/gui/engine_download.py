@@ -13,6 +13,7 @@
 """
 
 import contextlib
+import queue
 import threading
 import time
 import tkinter as tk
@@ -21,6 +22,7 @@ from tkinter import messagebox, ttk
 from i18n import t
 
 from engine import xtts_engine
+from engine.resumable_download import DownloadControl
 
 
 def _fmt_mb(n: float) -> str:
@@ -153,6 +155,25 @@ def offer_engine_download(parent=None, on_installed=None, on_closed=None):
     win.protocol("WM_DELETE_WINDOW", _close)
 
 
+def _download_worker(events, control):
+    """Never retain or release Tk objects in the download worker thread."""
+
+    def cancelled():
+        try:
+            control.checkpoint()
+            return False
+        except InterruptedError:
+            return True
+
+    try:
+        result = xtts_engine.download_engine(
+            progress_cb=lambda event: events.put(("progress", event)), cancelled_cb=cancelled
+        )
+    except Exception as error:
+        result = {"ok": False, "error": str(error), "cancelled": False}
+    events.put(("finished", result))
+
+
 def _run_download(root, on_installed=None, on_closed=None):
     """Окно прогресса загрузки движка."""
     win = tk.Toplevel(root)
@@ -212,10 +233,30 @@ def _run_download(root, on_installed=None, on_closed=None):
         font=("Segoe UI", 9),
     ).pack(padx=24, anchor="w")
 
-    cancel_flag = {"cancelled": False}
+    control = DownloadControl()
+    pause_state = {"paused": False, "cancelled": False}
+    buttons = tk.Frame(win, bg="#2b2b2b")
+    buttons.pack(padx=24, pady=(14, 0), anchor="e")
+    pause_btn = tk.Button(
+        buttons, text="Пауза", bg="#3d3d3d", fg="#ffffff", padx=18, pady=6, borderwidth=0
+    )
+    pause_btn.pack(side="left", padx=(0, 8))
+
+    def _toggle_pause():
+        if pause_state["paused"]:
+            pause_state["paused"] = False
+            control.resume()
+            pause_btn.config(text="Пауза")
+        else:
+            pause_state["paused"] = True
+            control.pause()
+            pause_btn.config(text="Продолжить")
+            file_var.set("Пауза: ожидание завершения текущего сетевого чтения...")
+
+    pause_btn.config(command=_toggle_pause)
 
     cancel_btn = tk.Button(
-        win,
+        buttons,
         text=t("engine_dl_cancel"),
         bg="#3d3d3d",
         fg="#ffffff",
@@ -225,21 +266,34 @@ def _run_download(root, on_installed=None, on_closed=None):
         borderwidth=0,
         cursor="hand2",
     )
-    cancel_btn.pack(padx=24, pady=(14, 0), anchor="e")
+    cancel_btn.pack(side="left")
 
     def _request_cancel():
-        cancel_flag["cancelled"] = True
+        pause_state["cancelled"] = True
+        control.cancel()
+        pause_btn.config(state="disabled")
         cancel_btn.config(state="disabled", text=t("engine_dl_cancel_requested"))
 
     cancel_btn.config(command=_request_cancel)
+    # Closing the progress window must cancel the worker, not orphan it.
+    win.protocol("WM_DELETE_WINDOW", _request_cancel)
 
     # Скользящая оценка скорости: (timestamp, overall_done)
-    samples = [(time.monotonic(), 0)]
+    samples = []
+
+    events = queue.SimpleQueue()
+    worker = threading.Thread(target=_download_worker, args=(events, control), daemon=True)
+    result_state = {"result": None}
 
     def _progress(evt: dict):
         overall_done = evt.get("overall_done", 0)
         overall_total = evt.get("overall_total") or xtts_engine.ENGINE_TOTAL_BYTES
         now = time.monotonic()
+        stage = evt.get("stage")
+        if stage in ("saved", "resume", "replay", "verify") or (
+            samples and overall_done < samples[-1][1]
+        ):
+            samples.clear()
         samples.append((now, overall_done))
         while len(samples) > 1 and now - samples[0][0] > 2.0:
             samples.pop(0)
@@ -249,9 +303,19 @@ def _run_download(root, on_installed=None, on_closed=None):
         else:
             speed = 0.0
         pct = (overall_done / overall_total * 100.0) if overall_total else 0.0
-        stage = evt.get("stage")
         if stage == "verify":
             file_text = t("engine_dl_verify", evt.get("file", ""))
+        elif stage == "saved":
+            file_text = t("engine_dl_saved")
+        elif stage == "resume":
+            file_text = t("engine_dl_resume", evt.get("file", ""), _fmt_mb(evt.get("file_done", 0)))
+        elif stage == "replay":
+            file_text = t(
+                "engine_dl_replay",
+                evt.get("file", ""),
+                _fmt_mb(evt.get("replay_done", 0)),
+                _fmt_mb(evt.get("replay_total", evt.get("file_done", 0))),
+            )
         else:
             file_text = t(
                 "engine_dl_file",
@@ -267,14 +331,18 @@ def _run_download(root, on_installed=None, on_closed=None):
             _fmt_speed(speed),
         )
 
-        def _apply():
-            with contextlib.suppress(Exception):
-                file_var.set(file_text)
-                overall_var.set(overall_text)
-                bar["value"] = pct
-
         with contextlib.suppress(Exception):
-            win.after(0, _apply)
+            if not pause_state["paused"]:
+                file_var.set(file_text)
+            pause_btn.config(
+                state=(
+                    "disabled"
+                    if pause_state["cancelled"] or (stage == "verify" and not pause_state["paused"])
+                    else "normal"
+                )
+            )
+            overall_var.set(overall_text)
+            bar["value"] = pct
 
     def _close_quietly():
         with contextlib.suppress(Exception):
@@ -283,6 +351,7 @@ def _run_download(root, on_installed=None, on_closed=None):
             win.destroy()
 
     def _finish(result: dict):
+        worker.join()  # called only after is_alive() is false
         _close_quietly()
         if result.get("ok"):
             messagebox.showinfo(t("engine_dl_done_title"), t("engine_dl_done_msg"), parent=root)
@@ -301,11 +370,21 @@ def _run_download(root, on_installed=None, on_closed=None):
             with contextlib.suppress(Exception):
                 on_closed()
 
-    def _work():
-        try:
-            result = xtts_engine.download_engine(progress_cb=_progress, cancelled_cb=cancel_flag)
-        except Exception as e:  # страховка: download_engine не должен кидать наружу
-            result = {"ok": False, "error": str(e), "cancelled": False}
-        win.after(0, lambda: _finish(result))
+    def _poll():
+        for _ in range(64):
+            try:
+                kind, payload = events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "progress":
+                _progress(payload)
+            else:
+                result_state["result"] = payload
+        result = result_state["result"]
+        if result is not None and not worker.is_alive():
+            _finish(result)
+        else:
+            win.after(30, _poll)
 
-    threading.Thread(target=_work, daemon=True).start()
+    worker.start()
+    win.after(30, _poll)

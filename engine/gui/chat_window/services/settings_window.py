@@ -76,9 +76,11 @@ def open_gpt_settings(event=None):
     win = tk.Toplevel(_get_app_parent() or state._root)
     _set_dark_titlebar(win)
 
-    # Remove default feather icon
     try:
-        win.iconbitmap("blank_icon.ico")
+        from engine.paths import ICON_PATH
+
+        if os.path.isfile(ICON_PATH):
+            win.iconbitmap(ICON_PATH)
     except Exception:
         pass
 

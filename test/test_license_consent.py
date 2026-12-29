@@ -206,3 +206,46 @@ def test_license_preflight_runs_before_dependency_recovery():
     assert calls.index("_ensure_coqui_tos_agreed_before_startup") < calls.index(
         "_ensure_dependencies_before_startup"
     )
+
+
+def _startup_guard():
+    """Execute just the startup guard without importing the GUI or running startup."""
+    import traceback
+
+    source = (ROOT / "gui.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    guard = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_ensure_coqui_tos_agreed_before_startup"
+    )
+    module = ast.fix_missing_locations(ast.Module(body=[guard], type_ignores=[]))
+    logged = []
+    namespace = {"sys": sys, "traceback": traceback, "_log_startup_error": logged.append}
+    exec(compile(module, "gui.py", "exec"), namespace)
+    return namespace[guard.name], logged
+
+
+def test_startup_guard_proceeds_only_on_confirmation(monkeypatch):
+    confirm = MagicMock(return_value=True)
+    monkeypatch.setattr(dialog, "confirm_coqui_tos", confirm)
+    guard, logged = _startup_guard()
+    assert guard() is None
+    confirm.assert_called_once_with(source="startup-dialog")
+    assert not logged
+    confirm.return_value = False
+    with pytest.raises(SystemExit) as exc:
+        guard()
+    assert exc.value.code == 0
+
+
+def test_startup_guard_failure_is_logged_and_fails_closed(monkeypatch, fake):
+    monkeypatch.setattr(dialog, "confirm_coqui_tos", MagicMock(side_effect=OSError("denied")))
+    guard, logged = _startup_guard()
+    with pytest.raises(SystemExit) as exc:
+        guard()
+    assert exc.value.code == 1
+    assert "denied" in logged[0]
+    fake.messagebox.showerror.assert_called_once()
+    fake.root.destroy.assert_called_once()

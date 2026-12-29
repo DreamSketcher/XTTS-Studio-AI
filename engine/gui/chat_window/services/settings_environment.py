@@ -446,6 +446,17 @@ def _build_environment_section(ctx, container):
         controller.check_environment()
 
     def _prompt_resume_and_install():
+        if not messagebox.askyesno(
+            "Установка локального ИИ",
+            "Установить llama.cpp и недостающие закреплённые зависимости? "
+            "Для llama.cpp может потребоваться diskcache 5.6.3. Этот пакет использует pickle: "
+            "чтение кэша, изменённого посторонним, может привести к выполнению кода "
+            "(CVE-2025-69872). Приложение не использует diskcache для своего кэша. "
+            "Не загружайте чужие файлы кэша и защитите каталог от посторонней записи.\n\n"
+            "Установка и сборка могут потребовать интернет и значительное время.",
+            parent=win,
+        ):
+            return
         stage = controller.get_resume_stage()
         if stage:
             resume = messagebox.askyesno(
@@ -456,7 +467,7 @@ def _build_environment_section(ctx, container):
         else:
             resume = False
         _show_log(True)
-        controller.install(resume=resume)
+        controller.install(resume=resume, allow_optional_dependencies=True)
 
     def _run_uninstall():
         if not messagebox.askyesno(t("env_uninstall_title"), t("env_uninstall_msg"), parent=win):

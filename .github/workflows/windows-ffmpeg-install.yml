@@ -1,0 +1,32 @@
+name: Windows real compact FFmpeg installation
+on:
+  push:
+    branches: ['**']
+    paths:
+      - engine/ffmpeg_setup.py
+      - engine/resumable_download.py
+      - tools/ci_ffmpeg_windows.py
+      - .github/workflows/windows-ffmpeg-install.yml
+  workflow_dispatch:
+jobs:
+  ffmpeg-install:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download, verify and test FFmpeg and ffprobe
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Get-Location).Path
+          python tools/ci_ffmpeg_windows.py *> ffmpeg-output.txt
+          $code = $LASTEXITCODE
+          $output = Get-Content ffmpeg-output.txt -Tail 100 | Out-String
+          Write-Host $output
+          if ($code -ne 0) {
+            $encoded = $output.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$encoded"
+            exit $code
+          }
